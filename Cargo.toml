@@ -13,8 +13,7 @@ categories = ["os::unix-apis", "os::pda-apis"]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 
-# D-Bus bindings
-zbus = "5"
+# D-Bus bindings (low-level dbus crate — see src/inhibit.rs)
 dbus = "0.9.7"
 
 # TOML configuration parsing (pure Rust, secure)
