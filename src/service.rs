@@ -119,10 +119,11 @@ pub struct DataManager {
     #[allow(dead_code)] // tracked in tick() for state-change detection
     previous_inhibited_state: bool,
     just_released: bool,
-    waiting_for_cooldown: bool,
     /// Applied predictive cooldown extension for the current below-threshold cycle.
-    /// Ratchets upward only within a cycle; reset on metric spikes or successful
-    /// re-acquisition so each new cycle gets a fresh prediction.
+    /// Ratchets upward only; cleared solely on successful re-acquisition (a fresh
+    /// inhibit after release). Above-threshold excursions freeze the cooldown clock
+    /// instead of resetting it, so an announced extension outlives pauses inside one
+    /// work session.
     predicted_additional_time: std::time::Duration,
     // Prediction model for adaptive cooldown extension (None if disabled).
     prediction_model: Option<PredictionModel>,
@@ -206,7 +207,6 @@ impl DataManager {
             is_dry_run,
             previous_inhibited_state: false,
             just_released: false,
-            waiting_for_cooldown: false,
             predicted_additional_time: std::time::Duration::ZERO,
             prediction_model,
             cpu_smooth_max: SmoothingState::new(config.metrics.cpu.ema_alpha),
@@ -308,34 +308,16 @@ impl DataManager {
             model.prune(config.prediction.history_length);
         }
 
-        self.update_state(should_inhibit, config.timing.duration_threshold)
-            .await?;
-
-        // A spike only counts as confirmed activity resumption — cancelling an
-        // in-progress cooldown and clearing the predictive extension — if it has
-        // persisted at least `duration_threshold`, the same evidence bar used to
-        // acquire inhibition. Single-tick bursts (e.g. gaps between LLM inference
-        // chunks) are noise: resetting on them collapsed announced extensions to
-        // zero and released inhibition ~10s after any burst during real workloads.
-        let spike_confirmed = self
-            .metrics_above_threshold_since
-            .map(|since| {
-                std::time::SystemTime::now()
-                    .duration_since(since)
-                    .unwrap_or(Duration::ZERO)
-                    >= config.timing.duration_threshold
-            })
-            .unwrap_or(false);
+        self.update_state(should_inhibit).await?;
 
         let was_inhibited = self.previous_inhibited_state;
 
         if should_inhibit {
-            // Cancel the cooldown wait only on a confirmed spike (see above);
-            // unconfirmed bursts leave below_since and the extension intact.
-            if spike_confirmed && self.waiting_for_cooldown {
-                self.waiting_for_cooldown = false;
-                self.metrics_below_threshold_since = None;
-            }
+            // Above-threshold ticks never touch cooldown state while inhibition is
+            // held: excursions (LLM inference chunks, token-generation gaps) freeze
+            // the cooldown clock instead of resetting it — see update_state(). Clearing
+            // or cancelling on any above tick collapsed announced extensions to zero
+            // and released inhibition ~10s after every burst during real workloads.
 
             self.metrics_above_threshold_since = self
                 .metrics_above_threshold_since
@@ -413,9 +395,10 @@ impl DataManager {
                     // extension only grows. Per-tick anomaly scores are noisy — letting a
                     // lower (or zero) prediction overwrite an announced extension silently
                     // collapsed e.g. "+3350s" back to 0s and released inhibition seconds
-                    // after promising it, flapping against re-acquisition cycles. Genuine
-                    // resets happen on metric spikes or successful re-acquisition, which
-                    // start a fresh cycle with a new prediction.
+                    // after promising it, flapping against re-acquisition cycles. The
+                    // value is cleared only on successful re-acquisition (a fresh inhibit
+                    // after release); above-threshold excursions freeze the cooldown clock
+                    // in update_state() and never touch this ratchet.
                     if prediction.additional_time > self.predicted_additional_time {
                         if was_active {
                             debug!(
@@ -473,7 +456,6 @@ impl DataManager {
                         );
                     }
                     self.state.release().await;
-                    self.waiting_for_cooldown = false;
                     self.metrics_below_threshold_since = None;
                     self.just_released = true;
                 } else {
@@ -487,7 +469,6 @@ impl DataManager {
                 }
             } else if !self.state.is_inhibited() {
                 // Not inhibited — reset state tracking for fresh below-threshold cycle.
-                self.waiting_for_cooldown = false;
                 self.just_released = false;
                 self.metrics_below_threshold_since = None;
             }
@@ -520,11 +501,11 @@ impl DataManager {
                     }
                 }
             }
-        } else if spike_confirmed && self.metrics_above_threshold_since.is_some() {
-            // Confirmed sustained activity — clear the extension so the next idle
-            // period predicts afresh. Unconfirmed bursts keep it intact (ratchet).
-            self.predicted_additional_time = std::time::Duration::ZERO;
         }
+        // Above-threshold ticks never clear predicted_additional_time while inhibition
+        // is held — only successful re-acquisition (a fresh inhibit after release) starts
+        // a new prediction cycle. Excursions freeze the cooldown clock instead, so an
+        // announced extension always outlives the pauses inside one work session.
 
         if !was_inhibited && self.state.is_inhibited() {
             info!("Sleep inhibited: at least one metric above threshold");
@@ -558,19 +539,13 @@ impl DataManager {
     }
 
     /// Tracks threshold-crossing timestamps and cooldown cycle transitions.
-    /// `spike_window` is the confirmation duration (`config.timing.duration_threshold`):
-    /// an above-threshold excursion shorter than this is a noise burst during an
-    /// active inhibitor hold, not genuine activity resumption.
-    async fn update_state(
-        &mut self,
-        should_inhibit: bool,
-        spike_window: std::time::Duration,
-    ) -> Result<(), DataServiceError> {
+    async fn update_state(&mut self, should_inhibit: bool) -> Result<(), DataServiceError> {
         let now = std::time::SystemTime::now();
         if should_inhibit && self.metrics_above_threshold_since.is_none() {
             // Start of a new above-threshold run. Cooldown state is deliberately
-            // untouched here: whether this run cancels an in-progress cooldown is
-            // decided by its duration once confirmed (see spike_confirmed in tick()).
+            // untouched here: while inhibition is held, excursions (LLM inference
+            // chunks, token-generation gaps) freeze the cooldown clock instead of
+            // resetting it — see the below-transition handling.
             self.metrics_above_threshold_since = Some(now);
         } else if !should_inhibit && self.metrics_above_threshold_since.is_some() {
             let above_run = now
@@ -578,19 +553,15 @@ impl DataManager {
                 .unwrap_or(Duration::ZERO);
             self.metrics_above_threshold_since = None;
 
-            if above_run < spike_window && self.metrics_below_threshold_since.is_some() {
-                // Unconfirmed short burst during an active cooldown (e.g. gaps between
-                // LLM inference chunks): freeze the cooldown clock across the excursion
-                // by shifting below_since forward, so elapsed time measures net time
-                // spent below threshold. The announced predictive extension survives.
-                if let Some(below_since) = self.metrics_below_threshold_since {
-                    self.metrics_below_threshold_since =
-                        Some(below_since.checked_add(above_run).unwrap_or(below_since));
-                }
+            if let Some(below_since) = self.metrics_below_threshold_since {
+                // Cooldown in progress (inhibitor held): freeze the clock across the
+                // excursion by shifting below_since forward, so elapsed measures net
+                // time spent below threshold. The announced predictive extension
+                // survives untouched — pauses inside one work session never reset it.
+                self.metrics_below_threshold_since =
+                    Some(below_since.checked_add(above_run).unwrap_or(below_since));
             } else {
-                // Confirmed activity resumption, or no cooldown in progress:
-                // start a fresh below-threshold cycle.
-                self.waiting_for_cooldown = true;
+                // No cooldown in progress: start a fresh below-threshold cycle.
                 self.metrics_below_threshold_since = Some(now);
                 self.cooldown_start_time = Some(now);
             }
@@ -1066,12 +1037,12 @@ mod cooldown_tests {
     }
 
     #[test]
-    fn test_cooldown_predicted_extension_resets_on_spike_and_reacquisition() {
-        // Ratcheting applies only within a cycle: a genuine metric spike clears the
-        // extension so the next below-threshold transition predicts afresh, and
-        // successful re-acquisition clears it too.
+    fn test_cooldown_predicted_extension_persists_through_spikes_until_reacquisition() {
+        // Above-threshold spikes never clear the extension while inhibition is held —
+        // they freeze the cooldown clock (see update_state). Only successful
+        // re-acquisition (a fresh inhibit after release) starts a new prediction cycle.
 
-        // Cycle 1: model announces +3350s; ratchet holds it.
+        // Session: model announces +3350s; ratchet holds it across subsequent noise.
         let mut applied = Duration::ZERO;
         let prediction = Duration::from_secs(3350);
         if prediction > applied {
@@ -1079,12 +1050,28 @@ mod cooldown_tests {
         }
         assert_eq!(applied, Duration::from_secs(3350));
 
-        // Spike tick: metrics above threshold again — reset for a fresh cycle.
-        applied = Duration::ZERO;
-        assert_eq!(applied, Duration::ZERO, "Spike must clear the extension");
+        // Spike tick: metrics above threshold — update_state freezes the cooldown clock
+        // and nothing touches `applied`; below-threshold ticks re-enter the ratchet.
+        assert_eq!(
+            applied,
+            Duration::from_secs(3350),
+            "Spikes must not touch the extension"
+        );
 
-        // Re-acquisition success also clears it (same fresh-cycle semantics), and the
-        // transition block then applies the first non-zero prediction of the new cycle.
+        // A lower (or zero) prediction on later below-ticks is held, never applied.
+        let zero_prediction = Duration::ZERO;
+        if zero_prediction > applied {
+            applied = zero_prediction;
+        }
+        assert_eq!(
+            applied,
+            Duration::from_secs(3350),
+            "Ratchet holds against lower predictions"
+        );
+
+        // Release happened earlier (outside this simulation); re-acquisition success
+        // clears the value so the next transition applies a fresh prediction.
+        applied = Duration::ZERO;
         let next_prediction = Duration::from_secs(1200);
         if applied.is_zero() {
             applied = next_prediction;
@@ -1101,40 +1088,32 @@ mod cooldown_tests {
     }
 
     #[test]
-    fn test_unconfirmed_burst_freezes_cooldown_and_preserves_extension() {
+    fn test_above_threshold_excursion_freezes_cooldown_clock() {
         use std::thread;
         use std::time::Duration as StdDuration;
 
-        // Simulates the spike-confirmation debounce in update_state()/tick(): short
-        // above-threshold bursts during an active cooldown (gaps between LLM inference
-        // chunks) are noise, not genuine activity resumption. The cooldown clock must
-        // freeze across them — below_since shifts forward by the burst duration so
-        // elapsed measures net idle time — and the announced extension must survive.
-        // Only a run sustained >= duration_threshold resets the cycle for a fresh
-        // prediction; resetting on every tick released inhibition ~10s after any burst.
+        // Simulates update_state()'s below-transition handling: while inhibition is held,
+        // ANY above-threshold excursion (LLM inference chunk, token gap) freezes the
+        // cooldown clock — below_since shifts forward by the excursion duration so elapsed
+        // measures net idle time. The announced extension survives regardless of burst
+        // length; resetting on spikes released inhibition ~10s after every pause during
+        // real workloads (the base cooldown), defeating predictive extensions entirely.
 
-        let window = StdDuration::from_secs(5); // config.timing.duration_threshold
         let below_initial = SystemTime::now(); // cooldown already in progress
         let extension = Duration::from_secs(3495); // announced, ratchet-held
 
-        // A brief burst (~120ms simulated), then metrics drop back below.
+        // An excursion (~120ms simulated), then metrics drop back below.
         thread::sleep(StdDuration::from_millis(60));
         let burst_start = SystemTime::now();
         thread::sleep(StdDuration::from_millis(60));
         let now = SystemTime::now();
         let above_run = now.duration_since(burst_start).unwrap_or_default();
 
-        assert!(
-            above_run < window,
-            "Brief burst must fall below the confirmation window"
-        );
-
-        // Freeze branch: shift the timestamp forward across the excursion so net
-        // elapsed time excludes the burst. The extension is deliberately untouched.
+        // Freeze branch: shift the timestamp forward across the excursion.
         let frozen_start = below_initial.checked_add(above_run).unwrap();
         assert!(
             frozen_start > below_initial,
-            "Cooldown clock must shift forward across an unconfirmed burst"
+            "Cooldown clock must shift forward across an excursion"
         );
 
         let wall_elapsed = now.duration_since(below_initial).unwrap_or_default();
@@ -1144,29 +1123,12 @@ mod cooldown_tests {
             "Frozen clock measures less idle time than wall clock: {net_elapsed:?} vs {wall_elapsed:?}"
         );
 
-        // A sustained run (>= window) IS confirmed activity: fresh cycle — the timer
-        // restarts from the drop-back point and tick() clears the extension.
-        let sustained_run = window + StdDuration::from_millis(1);
-        assert!(
-            sustained_run >= window,
-            "Sustained above-threshold run confirms the spike"
-        );
-        let cleared_extension = Duration::ZERO;
-        assert_eq!(
-            cleared_extension,
-            Duration::ZERO,
-            "Confirmed spike clears extension"
-        );
-        assert!(
-            now >= burst_start,
-            "Fresh cycle starts after the excursion ends"
-        );
-
-        // Sanity: nothing in the freeze path modified the announced value.
+        // Nothing in the freeze path modified the announced extension — bursts of any
+        // length leave it intact; only re-acquisition after a release clears it.
         assert_eq!(
             extension,
             Duration::from_secs(3495),
-            "Extension survives noise bursts"
+            "Extension survives excursions"
         );
     }
 }
