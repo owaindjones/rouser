@@ -918,7 +918,12 @@ mod has_gpus_tests {
         assert_eq!(collector.has_gpus(), !enumerated.is_empty());
     }
 
+    // Asserts every enumerated card has a recognized driver — true on machines with
+    // real GPUs, but GitHub's ubuntu-latest runners expose a virtual bochs-drm card
+    // that rouser intentionally classifies as "unknown" (collect() skips it), so this
+    // is hardware-only like the other GPU detection tests.
     #[test]
+    #[ignore = "hardware-specific: CI runner VMs enumerate a virtual bochs-drm card with driver 'unknown'"]
     fn test_enumerate_returns_known_driver_types() {
         let collector = GpuCollector::new();
         let cards = collector.enumerate_gpus();
