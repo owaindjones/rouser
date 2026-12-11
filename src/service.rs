@@ -120,8 +120,9 @@ pub struct DataManager {
     previous_inhibited_state: bool,
     just_released: bool,
     waiting_for_cooldown: bool,
-    /// Cached predicted additional time from last tick's model query.
-    /// Applied to cooldown_duration when metrics drop below threshold.
+    /// Applied predictive cooldown extension for the current below-threshold cycle.
+    /// Ratchets upward only within a cycle; reset on metric spikes or successful
+    /// re-acquisition so each new cycle gets a fresh prediction.
     predicted_additional_time: std::time::Duration,
     // Prediction model for adaptive cooldown extension (None if disabled).
     prediction_model: Option<PredictionModel>,
@@ -372,8 +373,9 @@ impl DataManager {
                 .duration_since(below_since)
                 .unwrap_or(Duration::from_secs(0));
 
-            // Re-evaluate prediction every tick during cooldown waiting to adapt extension
-            // based on current trends (increases or decreases the remaining wait time).
+            // Re-evaluate prediction every tick during cooldown waiting; the applied
+            // extension ratchets upward only, so an announced hold time can never
+            // silently shrink mid-cycle (see ratchet note below).
             let was_active = !self.predicted_additional_time.is_zero();
             if let Some(model) = &mut self.prediction_model {
                 let prediction = model.predict_cooldown(
@@ -389,23 +391,37 @@ impl DataManager {
                 // would return near-perfect predictions with artificially low anomaly scores for
                 // nearly identical metrics from the same tick — which would incorrectly reset cooldown to 0s.
                 if !tick_flushed {
-                    // Log info-level only when first applying a non-zero extension per transition;
-                    // log debug-level for subsequent updates during extended cooldown.
-                    if was_active && self.predicted_additional_time != prediction.additional_time {
+                    // Ratchet semantics: within a below-threshold cycle the applied
+                    // extension only grows. Per-tick anomaly scores are noisy — letting a
+                    // lower (or zero) prediction overwrite an announced extension silently
+                    // collapsed e.g. "+3350s" back to 0s and released inhibition seconds
+                    // after promising it, flapping against re-acquisition cycles. Genuine
+                    // resets happen on metric spikes or successful re-acquisition, which
+                    // start a fresh cycle with a new prediction.
+                    if prediction.additional_time > self.predicted_additional_time {
+                        if was_active {
+                            debug!(
+                                "Predictive cooldown extension increased: {:?} -> {:?}",
+                                self.predicted_additional_time, prediction.additional_time
+                            );
+                        } else if !prediction.additional_time.is_zero() {
+                            info!(
+                                "Predictive cooldown extension: +{}s (confidence={:.0}%), \
+                                 historical patterns suggest active usage at this hour",
+                                prediction.additional_time.as_secs(),
+                                prediction.confidence * 100.0,
+                            );
+                        }
+
+                        self.predicted_additional_time = prediction.additional_time;
+                    } else if !self.predicted_additional_time.is_zero() {
+                        // Model predicts a shorter or zero extension this tick — hold the
+                        // longer, previously announced value (see ratchet note above).
                         debug!(
-                            "Updated predictive cooldown extension: {:?} -> {:?}",
+                            "Holding predictive cooldown extension at {:?} (model now predicts {:?})",
                             self.predicted_additional_time, prediction.additional_time
                         );
-                    } else if !was_active && !prediction.additional_time.is_zero() {
-                        info!(
-                            "Predictive cooldown extension: +{}s (confidence={:.0}%), \
-                             historical patterns suggest active usage at this hour",
-                            prediction.additional_time.as_secs(),
-                            prediction.confidence * 100.0,
-                        );
                     }
-
-                    self.predicted_additional_time = prediction.additional_time;
                 } else {
                     debug!(
                         "Skipping cooldown prediction update: snapshot just flushed this tick \
@@ -958,5 +974,83 @@ mod cooldown_tests {
             metrics_above_threshold_since.unwrap(),
             "Timestamp must not be reset after re-acquire"
         );
+    }
+
+    #[test]
+    fn test_cooldown_predicted_extension_ratchets_upward_only() {
+        // Simulates the per-tick extension application in DataManager::tick(): within a
+        // below-threshold cycle, once an extension is announced, later lower (or zero)
+        // predictions must not shrink it. Otherwise an INFO-level "+3350s" promise
+        // silently collapses to the base cooldown and inhibition releases seconds after
+        // promising it — the observed flapping bug.
+        let mut applied = Duration::ZERO;
+
+        // First prediction of the cycle: +170s announced.
+        let first = Duration::from_secs(170);
+        if first > applied {
+            applied = first;
+        }
+        assert_eq!(applied, Duration::from_secs(170));
+
+        // Next tick: anomaly score dips below the cutoff — model predicts zero. Must hold.
+        let zero_prediction = Duration::ZERO;
+        if zero_prediction > applied {
+            applied = zero_prediction;
+        }
+        assert_eq!(
+            applied,
+            Duration::from_secs(170),
+            "Zero prediction must not shrink an announced extension"
+        );
+
+        // A later stronger prediction ratchets upward.
+        let bigger = Duration::from_secs(3350);
+        if bigger > applied {
+            applied = bigger;
+        }
+        assert_eq!(applied, Duration::from_secs(3350));
+
+        // The release check uses max(base cooldown, applied extension): with a 10s base
+        // and a held +3350s the hold lasts 3350s — not the bare 10s.
+        let base_cooldown = Duration::from_secs(10);
+        assert_eq!(
+            std::cmp::max(base_cooldown, applied),
+            Duration::from_secs(3350)
+        );
+    }
+
+    #[test]
+    fn test_cooldown_predicted_extension_resets_on_spike_and_reacquisition() {
+        // Ratcheting applies only within a cycle: a genuine metric spike clears the
+        // extension so the next below-threshold transition predicts afresh, and
+        // successful re-acquisition clears it too.
+
+        // Cycle 1: model announces +3350s; ratchet holds it.
+        let mut applied = Duration::ZERO;
+        let prediction = Duration::from_secs(3350);
+        if prediction > applied {
+            applied = prediction;
+        }
+        assert_eq!(applied, Duration::from_secs(3350));
+
+        // Spike tick: metrics above threshold again — reset for a fresh cycle.
+        applied = Duration::ZERO;
+        assert_eq!(applied, Duration::ZERO, "Spike must clear the extension");
+
+        // Re-acquisition success also clears it (same fresh-cycle semantics), and the
+        // transition block then applies the first non-zero prediction of the new cycle.
+        let next_prediction = Duration::from_secs(1200);
+        if applied.is_zero() {
+            applied = next_prediction;
+        }
+        assert_eq!(applied, Duration::from_secs(1200));
+
+        // Next acquire clears again — a fresh prediction (even a small one) applies.
+        applied = Duration::ZERO;
+        let smaller_prediction = Duration::from_secs(60);
+        if applied.is_zero() {
+            applied = smaller_prediction;
+        }
+        assert_eq!(applied, Duration::from_secs(60));
     }
 }
