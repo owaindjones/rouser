@@ -72,7 +72,7 @@ Create `~/.config/systemd/user/rouser.service`:
 ```ini
 [Unit]
 Description=Rouser - User Sleep Inhibition Daemon
-Documentation=https://github.com/owaindjones/rouser
+Documentation=https://gitlab.com/owaindjones/rouser
 After=graphical-session.target
 Wants=network-online.target
 

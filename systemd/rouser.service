@@ -1,6 +1,6 @@
 [Unit]
 Description=Rouser System Metrics Daemon
-Documentation=https://github.com/owaindjones/rouser
+Documentation=https://gitlab.com/owaindjones/rouser
 After=network.target systemd-user-sessions.target
 Wants=network.target
 

@@ -1,111 +1,118 @@
-# GitHub Actions / CI Workflow
+# GitLab CI / CD Workflow
 
-This document describes the complete continuous integration pipeline for `rouser` as defined in `.github/workflows/ci.yml`.
+This document describes the continuous integration and delivery pipeline for `rouser`, defined in [`.gitlab-ci.yml`](https://gitlab.com/owaindjones/rouser/-/blob/main/.gitlab-ci.yml) at the repository root. Packaging helper scripts live in `.github/scripts/` and are shared by every packaging job.
 
 ## Triggers
 
-The workflow is triggered on three events:
+Pipeline creation is controlled by top-level `workflow:` rules:
 
-| Event | Jobs Run | Purpose |
-|-------|----------|---------|
-| Push to `main` | CI lint/test, debug builds | Validate every commit before merge |
-| Pull request to `main` | CI lint/test, debug builds | Gate merges behind passing checks |
-| Release published (`types: [published]`) | Full pipeline + release artifacts | Build and publish distributable packages |
+| Event | Pipelines Created | Purpose |
+|-------|-------------------|---------|
+| Merge request (any source branch) | MR pipeline | Gate merges behind lint/test/build checks |
+| Push to `main` | Branch pipeline | Validate every commit; produce CI backup builds |
+| Version tag push (`v*`) | Tag pipeline | Full release pipeline: packages, notes, release, docs |
+
+Branch pushes are skipped when the branch already has an open merge request — the MR pipeline covers them, avoiding duplicate runs.
 
 ## Job Groups
 
-### 1. `ci-lint-test` — Quality Gate (non-release only)
+### 1. `lint-test` — Quality Gate
 
-Runs on every push/PR to ensure code quality before merging. All steps must pass; failure blocks merges.
+Runs on every pipeline (MR, `main`, and tags). All steps must pass; failure blocks merges and releases.
 
 | Step | Command | What It Checks |
 |------|---------|----------------|
 | Format check | `cargo fmt --check` | Code is consistently formatted |
-| Clippy lint | `cargo clippy --all-targets -- -D warnings` | Zero lint warnings allowed (strict mode) |
+| Clippy lint | `cargo clippy --all-targets -- -D warnings` | Zero lint warnings allowed (strict mode, includes test targets) |
 | Unit tests | `cargo test --all-targets` | All unit and integration tests pass |
+| Security audit | `cargo audit` | No known vulnerabilities in the dependency tree |
 
-**Runner**: `ubuntu-latest`, Rust stable toolchain, target `x86_64-unknown-linux-gnu`. Dependencies: `libsystemd-dev`, `libdbus-1-dev`.
+**Image**: `rust:latest`, with `libsystemd-dev`, `libdbus-1-dev`, and `pkg-config` installed (required to link `libdbus-1`). The cargo registry is cached under a project-local `CARGO_HOME`.
 
-### 2. `build-artifacts-ci` — Debug Builds (non-release only)
+### 2. `ci-build` — Backup Builds (`main` only)
 
-Builds debug binaries for both architectures and uploads them as GHA artifacts (7-day retention). These are **not** release assets — they're CI run backups useful for ad-hoc testing PR builds.
+Builds release binaries for both architectures on every push to the default branch and uploads them as job artifacts (7-day retention). These are **not** release assets — they're CI backups useful for ad-hoc testing of `main`.
 
-| Matrix | Target Triple | Arch | Artifact Name |
-|--------|--------------|------|---------------|
-| x86_64 | `x86_64-unknown-linux-gnu` | `x86_64` | `rouser-x86_64-linux-ci` |
-| aarch64 | `aarch64-unknown-linux-gnu` | `aarch64` | `rouser-aarch64-linux-ci` |
+| Matrix | Target Triple | Archive Name |
+|--------|--------------|---------------|
+| x86_64 | `x86_64-unknown-linux-gnu` | `rouser-x86_64-linux.tar.gz` |
+| aarch64 | `aarch64-unknown-linux-gnu` | `rouser-aarch64-linux.tar.gz` |
 
-Cross-compilation uses [`cross-rs`](https://github.com/cross-rs/cross) via the `taiki-e/install-action@v2` tool installer for aarch64. x86_64 builds with native `cargo build --release`.
+### 3. `release-build` — Release Tarballs (tags only)
 
-### 3. `release-tarballs` — Release Binary Tarballs (release only)
+Produces versioned tarballs for both architectures via `.github/scripts/packaging.sh package`, which bundles the binary, default config, and systemd service file. The version is derived from the tag (`${CI_COMMIT_TAG#v}`). Artifacts are retained for a month and attached to the GitLab release by `create-release`.
 
-Runs exclusively on release publish (`github.event_name == 'release'`). Produces versioned tarballs uploaded as GitHub Release assets and GHA artifact backups (30-day retention).
+| Matrix | Archive Name |
+|--------|--------------|
+| x86_64 | `rouser-v{VERSION}-linux-x86_64.tar.gz` |
+| aarch64 | `rouser-v{VERSION}-linux-aarch64.tar.gz` |
 
-| Matrix | Target Triple | Arch | Archive Name |
-|--------|--------------|------|-------------|
-| x86_64 | `x86_64-unknown-linux-gnu` | `x86_64` | `rouser-v{VERSION}-linux-x86_64.tar.gz` |
-| aarch64 | `aarch64-unknown-linux-gnu` | `aarch64` | `rouser-v{VERSION}-linux-aarch64.tar.gz` |
+**Cross-compilation**: shared runners have no privileged docker, so the GitHub workflows' `cross-rs` approach is replaced with the native multiarch toolchain — `rustup target add`, `gcc-aarch64-linux-gnu`, and arm64 dev libraries (`libdbus-1-dev:arm64`, `libsystemd-dev:arm64`), plus `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` and a cross `PKG_CONFIG_PATH`.
 
-The version is extracted from the git tag via `${GITHUB_REF#refs/tags/v}` (e.g., `v0.1.0` → `0.1.0`). Tarballs are created by `.github/scripts/packaging.sh package` which bundles binary + default config + systemd service file. Assets are uploaded with `--clobber` to replace any previous upload of the same name.
+### 4. `package-deb` — DEB Packages (tags only)
 
-### 4. `package-deb` — DEB Package (release only)
-
-Depends on `release-tarballs`. For each architecture:
-1. Downloads release tarball artifacts from step 3
-2. Extracts binary + config into a staging directory via `.github/scripts/packaging.sh extract`
-3. Installs `dpkg-dev`, `fakeroot` for native DEB building
-4. Runs `.github/scripts/deb.sh build` which constructs a minimal Debian control tree and runs `dpkg-deb --build`
+Depends on `release-build`. For each architecture, extracts the tarball into a staging directory (`packaging.sh extract`) and runs `.github/scripts/deb.sh build`, which constructs a minimal Debian control tree and runs `dpkg-deb --build`. The control file declares dependencies on `systemd, libdbus-1-0`; the package installs the binary to `/usr/local/bin/`, config to `/etc/rouser/config.toml`, and service files under the systemd unit directory.
 
 | Arch | deb_arch | Output File |
 |------|----------|-------------|
-| x86_64 | `amd64` | `rouser-v{VERSION}-x86_64.deb` |
-| aarch64 | `arm64` | `rouser-v{VERSION}-aarch64.deb` |
+| x86_64 | `amd64` | `rouser-{VERSION}-x86_64.deb` |
+| aarch64 | `arm64` | `rouser-{VERSION}-aarch64.deb` |
 
-The DEB control file declares dependencies on `systemd, libdbus-1-0`. The package installs the binary to `/usr/local/bin/`, config to `/etc/rouser/config.toml`, and service files to `/lib/systemd/system/`.
+### 5. `package-rpm` — RPM Packages (tags only)
 
-### 5. `package-rpm` — RPM Package (release only)
+Depends on `release-build`. Runs inside the digest-pinned `fedora:45` container (see [Security](security.md) for the pinning policy), installs `rpm-build`, `gcc`, `make`, `tar`, `gzip`, and `qemu-user-static`, then runs `.github/scripts/rpm.sh build`, which generates an RPM spec inline and builds with `rpmbuild`.
 
-Depends on `release-tarballs`. Runs inside a containerized build environment (`fedora:latest`) for clean dependency resolution. For each architecture:
-1. Installs RPM build dependencies via `dnf install`: `rpm-build`, `redhat-rpm-config`, `systemd-devel`, `dbus-devel`, `gcc`, `make`, `tar`, `gzip`
-2. Downloads and extracts release tarballs
-3. Runs `.github/scripts/rpm.sh build` which constructs an RPM spec file inline, builds the package with `rpmbuild`, and outputs to `/root/rpmbuild/RPMS/`
+| Arch | Output File Pattern |
+|------|---------------------|
+| x86_64 | `rouser-{VERSION}-x86_64.rpm` |
+| aarch64 | `rouser-{VERSION}-aarch64.rpm` |
 
-| Arch | rpm_arch | Output File Pattern |
-|------|----------|-------------------|
-| x86_64 | `x86_64` | `rouser-v{VERSION}-x86_64.rpm` (found via glob) |
-| aarch64 | `aarch64` | `rouser-v{VERSION}-aarch64.rpm` |
+### 6. `package-pkgbuild` — Arch PKGBUILD (tags only)
 
-RPM assets are uploaded with a fallback search (`find . -maxdepth 2`) since rpmbuild nests files in architecture subdirectories under `RPMS/`. A GHA artifact backup is also created for safety.
+Depends on `release-build`. Runs `.github/scripts/pkgbuild.sh generate` against both architecture tarballs (for source checksums), then archives the result as `rouser-pkgbuild-v{VERSION}.tar.gz` for manual `makepkg` builds.
 
-### 6. `package-arch-pkgbuild` — Arch PKGBUILD (release only)
+### 7. `release-notes` — Changelog Generation (tags only)
 
-Depends on `release-tarballs`. Generates a `PKGBUILD` that references all release tarball source URLs via GitHub API, then archives it:
-1. Downloads metadata for all release assets using the GitHub REST API (`gh api`)
-2. Runs `.github/scripts/pkgbuild.sh generate PKGBUILD {VERSION}` to produce a valid Arch Linux package build file
-3. Creates `rouser-pkgbuild-v{VERSION}.tar.gz` containing just the `PKGBUILD`
+Installs [git-cliff](https://gitcliff.com/) (prebuilt binary with a `cargo install` fallback) and generates `RELEASE_NOTES.md` from `cliff.toml`. The commit range spans the previous tag to HEAD (`git describe --tags --abbrev=0 $(git rev-list --tags --skip=1 --max-count=1)`), so notes never accumulate across releases. This job requires full clone history (`GIT_DEPTH: 0`).
 
-The resulting PKGBUILD is uploaded as a GitHub Release asset for manual `makepkg` builds, and backed up as a GHA artifact.
+### 8. `create-release` — Release Creation (tags only)
+
+Depends on every packaging and notes job. Uses the [glab CLI](https://docs.gitlab.com/cli/) image to create the GitLab release for `$CI_COMMIT_TAG` with the git-cliff notes as description, then uploads all built assets (tarballs, DEBs, RPMs, PKGBUILD archive) via `glab release upload`. Authentication uses the CI job token automatically.
+
+### 9. `pages` — Documentation Site (`main` and tags)
+
+Builds the MkDocs Material site from `docs/` (root `AGENTS.md` and `CONTRIBUTING.md` are copied in first, matching what ships in tarballs) and publishes it to **GitLab Pages** at:
+
+```
+https://owaindjones.gitlab.io/rouser/
+```
+
+The job runs on every default-branch push and tag pipeline, so published docs always reflect the latest `main`. MkDocs is configured with `use_directory_urls: false`, producing stable `.html` URLs suitable for Pages.
 
 ## Artifacts Summary
 
-| Artifact Type | Retention | Uploaded Where? |
-|--------------|-----------|-----------------|
-| CI tarballs (debug) | 7 days | GHA artifacts only — not release assets |
-| Release tarballs (.tar.gz) | Permanent via GitHub Releases + 30-day GHA backup | Both release page and GHA artifact storage |
-| DEB packages (.deb) | Permanent via GitHub Releases + 30-day GHA backup | Both release page and GHA artifact storage |
-| RPM packages (.rpm) | Permanent via GitHub Releases + 30-day GHA backup | Both release page and GHA artifact storage |
-| Arch PKGBUILD archive | Permanent via GitHub Releases + 30-day GHA backup | Both release page and GHA artifact storage |
+| Artifact Type | Retention | Where It Ends Up |
+|--------------|-----------|------------------|
+| CI tarballs (`ci-build`) | 7 days | Job artifacts only — not release assets |
+| Release tarballs (.tar.gz) | 1 month (job) + permanent | GitLab release assets |
+| DEB packages (.deb) | 1 month (job) + permanent | GitLab release assets |
+| RPM packages (.rpm) | 1 month (job) + permanent | GitLab release assets |
+| Arch PKGBUILD archive | 1 month (job) + permanent | GitLab release assets |
+| RELEASE_NOTES.md | 1 month | Release description via `create-release` |
 
 ## Build Matrix Summary
 
-| Job | Triggers On | Runs On | Cross-Compile? | Outputs |
-|-----|-----------|---------|----------------|---------|
-| `ci-lint-test` | push/PR | ubuntu-latest (x86_64) | No | Pass/fail gate |
-| `build-artifacts-ci` | push/PR | ubuntu-latest (x86_64 + aarch64 cross) | Yes (aarch64 via cross-rs) | GHA debug artifacts |
-| `release-tarballs` | release tag only | ubuntu-latest (x86_64 + aarch64 cross) | Yes (aarch64 via cross-rs) | Release tarball assets |
-| `package-deb` | release tag only | ubuntu-latest | No (native per arch from extracted binary) | DEB assets |
-| `package-rpm` | release tag only | fedora:latest container | No (native per arch from extracted binary) | RPM assets |
-| `package-arch-pkgbuild` | release tag only | ubuntu-latest | N/A (source archive, not compiled) | PKGBUILD tarball |
+| Job | Triggers On | Image | Cross-Compile? | Outputs |
+|-----|-----------|-------|----------------|---------|
+| `lint-test` | MR / main / tag | rust:latest | No | Pass/fail gate |
+| `ci-build` | main only | rust:latest | Yes (aarch64 multiarch) | CI tarball artifacts |
+| `release-build` | tags only | rust:latest | Yes (aarch64 multiarch) | Versioned tarballs |
+| `package-deb` | tags only | debian:stable | No (native per arch from extracted binary) | DEB assets |
+| `package-rpm` | tags only | fedora:45 (digest-pinned) | No (native per arch from extracted binary) | RPM assets |
+| `package-pkgbuild` | tags only | debian:stable | N/A (source archive, not compiled) | PKGBUILD tarball |
+| `release-notes` | tags only | rust:latest | N/A | RELEASE_NOTES.md |
+| `create-release` | tags only | gitlab-org/cli (glab) | N/A | GitLab release + assets |
+| `pages` | main / tag | python:3.12 | N/A | MkDocs site on Pages |
 
 ## Script Reference
 
@@ -117,8 +124,21 @@ Three helper scripts in `.github/scripts/`:
 | `deb.sh` | Native DEB package construction | `build <source-dir> <output.deb> <version> <arch>` — builds a minimal Debian control tree and runs dpkg-deb |
 | `rpm.sh` | RPM spec generation and build | `build <source-dir> <version> <arch>` — creates an inline .spec file, populates the rpmbuild directory structure, runs rpmbuild |
 
+## Checking Pipeline Status
+
+The project is public, so pipeline state can be inspected without authentication:
+
+```bash
+# Recent pipelines for main
+curl -s "https://gitlab.com/api/v4/projects/owaindjones%2Frouser/pipelines?ref=main&per_page=5" | jq '.[] | "\(.id) \(.status) \(.sha[0:7])"'
+
+# Jobs within a pipeline
+curl -s "https://gitlab.com/api/v4/projects/owaindjones%2Frouser/pipelines/<PIPELINE_ID>/jobs" | jq '.[] | "\(.status)\t\(.name)"'
+```
+
 ## Failure Modes
 
-- **Lint/test failure on push/PR**: Merge is blocked. Developer must fix formatting (`cargo fmt`), resolve clippy warnings, and make tests pass before re-triggering CI via new commit or PR update.
-- **Release build failure** (e.g., cross-compilation error): No release assets are published. The developer must tag a new version after fixing the issue — existing releases on GitHub remain unchanged.
-- **RPM glob not found**: The `find . -maxdepth 2` fallback in the RPM upload step will echo available `.rpm` files for manual inspection if the expected filename pattern doesn't match.
+- **Lint/test failure**: The MR or branch pipeline fails and merges/releases are blocked. Fix formatting (`cargo fmt`), resolve clippy warnings, and make tests pass; the next push re-runs the pipeline.
+- **aarch64 cross-compilation failure**: Check that the multiarch setup in `.rust-job.before_script` matches the installed toolchain packages (`gcc-aarch64-linux-gnu`, `libdbus-1-dev:arm64`) and that `PKG_CONFIG_PATH` points at `/usr/lib/aarch64-linux-gnu/pkgconfig`.
+- **RPM artifact glob empty**: `rpmbuild` may nest outputs under architecture subdirectories; inspect the job log for the actual `.rpm` location and adjust the `package-rpm` artifacts `paths` if needed.
+- **Release creation failure (auth)**: `create-release` relies on the CI job token having release API permissions. If GitLab rejects it, create a project access token with `api` scope, store it as a masked CI/CD variable (e.g. `GLAB_TOKEN`), and authenticate glab with it in that job.

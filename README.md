@@ -4,7 +4,7 @@
 
 A Linux daemon that monitors system metrics (CPU, GPU, network, disk) and inhibits sleep when activity thresholds are exceeded.
 
-[![CI](https://github.com/owaindjones/rouser/actions/workflows/ci.yml/badge.svg)](https://github.com/owaindjones/rouser/actions/workflows/ci.yml)
+[![CI](https://gitlab.com/owaindjones/rouser/badges/main/pipeline.svg)](https://gitlab.com/owaindjones/rouser/-/pipelines)
 [![Rust](https://img.shields.io/badge/rust-stable-orange?style=flat&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
 
@@ -29,7 +29,7 @@ rouser keeps headless servers and desktops awake during active use. It monitors 
 ### Build from source
 
 ```bash
-git clone https://github.com/owaindjones/rouser.git && cd rouser
+git clone https://gitlab.com/owaindjones/rouser.git && cd rouser
 cargo build --release
 ./target/release/rouser --dry-run    # test first
 ./target/release/rouser              # run as daemon (Ctrl+C to stop)

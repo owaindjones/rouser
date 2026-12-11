@@ -23,7 +23,7 @@ split_prerelease = true
 sort_commits = "newest"
 
 commit_preprocessors = [
-    { pattern = '\(#(\d+)\)', replace = '[#$1](https://github.com/owaindjones/rouser/issues/$1)' },
+    { pattern = '\(#(\d+)\)', replace = '[#$1](https://gitlab.com/owaindjones/rouser/-/issues/$1)' },
 ]
 
 commit_parsers = [
