@@ -1,0 +1,15 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "labels": ["dependencies"],
+  "gitlabci": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "Bundle Rust crate updates into a single MR (Cargo.toml + Cargo.lock)",
+      "matchManagers": ["cargo"],
+      "groupName": "cargo dependencies"
+    }
+  ]
+}

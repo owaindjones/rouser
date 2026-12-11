@@ -11,6 +11,7 @@ Pipeline creation is controlled by top-level `workflow:` rules:
 | Merge request (any source branch) | MR pipeline | Gate merges behind lint/test/build checks |
 | Push to `main` | Branch pipeline | Validate every commit; produce CI backup builds |
 | Version tag push (`v*`) | Tag pipeline | Full release pipeline: packages, notes, release, docs |
+| Scheduled pipeline (e.g. weekly) | Renovate-only | Dependency-update MRs via Mend Renovate; all other jobs exclude schedules |
 
 Branch pushes are skipped when the branch already has an open merge request — the MR pipeline covers them, avoiding duplicate runs.
 
@@ -89,6 +90,25 @@ https://owaindjones.gitlab.io/rouser/
 
 The job runs on every default-branch push and tag pipeline, so published docs always reflect the latest `main`. MkDocs is configured with `use_directory_urls: false`, producing stable `.html` URLs suitable for Pages.
 
+### 10. `renovate` — Dependency Automation (scheduled pipelines only)
+
+Dependency updates are handled by [Mend Renovate](https://docs.renovatebot.com/), running as a scheduled CI job through the [renovate-runner](https://gitlab.com/renovate-bot/renovate-runner) project template. The hosted GitLab.com Renovate app only supports group-level installation and this project lives under a user namespace, so the in-pipeline runner is used instead; the include is pinned to an immutable commit SHA per [Security](security.md).
+
+| Aspect | Behavior |
+|--------|----------|
+| Trigger | Pipeline schedules only (`$CI_PIPELINE_SOURCE == "schedule"`), additionally gated on the `RENOVATE_TOKEN` variable being set |
+| Scope | Cargo dependencies from `Cargo.toml`/`Cargo.lock`, grouped into a single MR per update wave (see `renovate.json`) |
+| Excluded | The `gitlabci` manager is disabled — container image pins in `.gitlab-ci.yml` stay manually reviewed per [Security](security.md) |
+| Merge policy | No automerge — update MRs are reviewed and merged manually, like Dependabot PRs were on GitHub |
+
+**One-time maintainer setup** (GitLab UI; the job stays inert until all steps are done):
+
+1. **Create a project access token**: *Settings → Access tokens*, role **Developer**, scope **api**. Copy the value — it is shown once.
+2. **Add it as a CI/CD variable**: *Settings → CI/CD → Variables* → key `RENOVATE_TOKEN`, type *Variable*, flag **Masked** (protection not required). The renovate job's rule checks this variable, so scheduled pipelines remain empty until it exists.
+3. **Create a schedule**: *Build → Pipeline schedules* → interval on `main` — e.g. `0 5 * * 1` for weekly Monday runs (Renovate suggests hourly; weekly is plenty for a single-crate daemon).
+
+Optional: add a GitHub.com read-only PAT as `RENOVATE_GITHUB_COM_TOKEN` to raise rate limits when Renovate fetches changelogs from GitHub-hosted sources.
+
 ## Artifacts Summary
 
 | Artifact Type | Retention | Where It Ends Up |
@@ -113,6 +133,7 @@ The job runs on every default-branch push and tag pipeline, so published docs al
 | `release-notes` | tags only | rust:latest | N/A | RELEASE_NOTES.md |
 | `create-release` | tags only | gitlab-org/cli (glab) | N/A | GitLab release + assets |
 | `pages` | main / tag | python:3.12 | N/A | MkDocs site on Pages |
+| `renovate` | schedules only | ghcr.io/renovatebot/renovate (via renovate-runner) | N/A | Dependency-update MRs |
 
 ## Script Reference
 

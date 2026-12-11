@@ -1,22 +1,35 @@
 # GitLab CI/CD pipeline for rouser.
 # Packaging helper scripts live in .github/scripts/ and are shared unchanged.
 
+# Dependency automation: Mend Renovate via the renovate-runner template, run as
+# a scheduled job (the hosted GitLab.com app only supports group-level installs;
+# this project lives under a user namespace). Pinned to an immutable commit SHA
+# per docs/security.md — bump deliberately and update the comment.
+include:
+  - project: "renovate-bot/renovate-runner"
+    file: "/templates/renovate.gitlab-ci.yml"
+    ref: 1eed06e7687a1e97515f78ee6cdea571810b8f2d # renovate-runner v27.0.0
+
 stages:
   - lint
   - build
   - package
   - release
   - docs
+  - deploy # only used by the included `renovate` job (scheduled pipelines)
 
 # Pipeline triggers (workflow rules evaluate before any job):
 #   - merge request pipelines, so every MR is gated on lint/test
 #   - version tag pushes (v*), which run the full release pipeline
+#   - scheduled pipelines — only `renovate` runs in them; every other job
+#     explicitly excludes $CI_PIPELINE_SOURCE == "schedule" below
 #   - plain branch pushes — except branches that already have an open MR,
 #     whose MR pipeline covers them (avoids duplicate runs)
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
     - if: $CI_COMMIT_BRANCH
@@ -56,6 +69,9 @@ lint-test:
   extends: .rust-job
   stage: lint
   before_script: *rust_before_script
+  # Single catch-all rule excluding scheduled pipelines (renovate-only runs).
+  rules:
+    - if: $CI_PIPELINE_SOURCE != "schedule"
   script:
     - cargo fmt --check
     - cargo clippy --all-targets -- -D warnings
@@ -72,7 +88,7 @@ ci-build:
     matrix:
       - ARCH: [x86_64, aarch64]
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule"
   script: |
     set -euo pipefail
     TARGET="${ARCH}-unknown-linux-gnu"
@@ -258,7 +274,7 @@ pages:
   image: python:3.12
   rules:
     - if: $CI_COMMIT_TAG =~ /^v/
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule"
   script:
     - cp AGENTS.md docs/AGENTS.md
     - cp CONTRIBUTING.md docs/CONTRIBUTING.md
@@ -268,3 +284,15 @@ pages:
   artifacts:
     paths:
       - public
+
+# Scheduled dependency-update bot (Mend Renovate), defined by the included
+# renovate-runner template. The override additionally requires RENOVATE_TOKEN
+# so scheduled pipelines stay empty until one-time maintainer setup is done
+# (docs/ci-workflow.md). The repository list is pinned here instead of using
+# autodiscovery, keeping the token single-project scoped. No automerge: update
+# MRs are reviewed and merged manually, like Dependabot PRs were on GitHub.
+renovate:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $RENOVATE_TOKEN'
+  variables:
+    RENOVATE_EXTRA_FLAGS: "owaindjones/rouser"
