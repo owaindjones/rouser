@@ -15,7 +15,7 @@
       
       
       <link rel="icon" href="assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -23,7 +23,7 @@
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
       
       
 
@@ -386,6 +386,33 @@
     
   
     Metrics Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="prediction-model.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
   
 
     
@@ -1116,8 +1143,7 @@ pub enum GpuCollectorError {
 <h3 id="configuration-conventions">Configuration Conventions</h3>
 <ul>
 <li>TOML format via the <code>toml</code> crate with serde derive macros.</li>
-<li>All config values have sensible defaults defined as <code>fn default_*() -&gt; T</code> helper functions.</li>
-<li>Optional fields use <code>#[serde(default)]</code>; required overrides use <code>#[serde(default = "default_fn")]</code>.</li>
+<li>All config values have sensible defaults defined in <code>config/rouser.toml</code>, embedded at compile time via <code>include_str!()</code>. Struct fields use bare <code>#[serde(default)]</code>; explicit <code>Default</code> trait impls on config structs hardcode these same values. Never add <code>fn default_*() -&gt; T</code> helper functions — the TOML file is the single source of truth.</li>
 <li>Duration parsing uses <code>humantime_serde</code> for human-readable format (e.g., <code>"5s"</code>, <code>"30m"</code>).</li>
 </ul>
 <hr />
@@ -1164,11 +1190,11 @@ pub enum GpuCollectorError {
 - <code>device_id: String</code> — human-readable device identifier (e.g., <code>"card0"</code>, <code>"card1"</code>)
 - <code>driver_name: String</code> — kernel driver name (e.g., <code>"nvidia"</code>, <code>"amdgpu"</code>, <code>"i915"</code>, <code>"xe"</code>, <code>"unknown"</code>)
 - <code>usage: f64</code> — utilization percentage (0.0–100.0)</p>
-<p><strong>NVIDIA NVML approach:</strong> NVIDIA GPU monitoring uses the NVML library (<code>libnvidia-ml.so</code>) loaded dynamically at runtime via the <code>nvml-wrapper</code> Rust crate. The same API is used by <code>nvidia-smi</code>, nvtop, and other NVIDIA tools. Device enumeration uses <code>device_by_index()</code>, matching to sysfs cards via PCI bus ID comparison between NVML's <code>pci_info.bus_id</code> and <code>/sys/class/drm/cardN/device/uevent</code> (<code>PCI_SLOT_NAME</code>). This eliminates subprocess spawning overhead entirely.</p>
+<p><strong>NVIDIA NVML approach:</strong> NVIDIA GPU monitoring uses the NVML library (<code>libnvidia-ml.so</code>) loaded dynamically at runtime via the <code>nvml-wrapper</code> Rust crate. The same API is used by <code>nvidia-smi</code>, nvtop, and other NVIDIA tools. Device enumeration uses <code>device_by_index()</code>, matching to sysfs cards via PCI bus ID comparison between NVML's <code>pci_info.bus_id</code> and <code>/sys/class/drm/cardN/device/uevent</code> (<code>PCI_SLOT_NAME</code>). Both strings are parsed into numeric <code>(domain, bus, device, function)</code> tuples before comparison so hex case (NVML uppercase vs sysfs lowercase) and domain width differences never prevent matching. This eliminates subprocess spawning overhead entirely.</p>
 <h3 id="lessons-learned-for-developers-working-on-metrics-collection">Lessons Learned (for developers working on metrics collection)</h3>
 <ul>
 <li><strong>NVML library loading is dynamic</strong> — handle initialization failures gracefully. On systems without NVIDIA drivers, <code>Nvml::init()</code> returns an error rather than panicking.</li>
-<li><strong>PCI bus ID format mismatch between NVML and sysfs</strong> — NVML reports 8-digit domain (<code>"00000000:09:00.0"</code>), sysfs uses 4-digit (<code>"0000:09:00.0"</code>). Match by substring check, not exact equality.</li>
+<li><strong>PCI bus ID format mismatch between NVML and sysfs</strong> — NVML reports uppercase hex with an 8-digit domain (<code>"00000000:0C:00.0"</code>), sysfs uses lowercase with a 4-digit domain (<code>"0000:0c:00.0"</code>). Parse both into numeric <code>(domain, bus, device, function)</code> tuples before comparing — case-sensitive equality or substring checks silently fail for any GPU whose hex digits include letters.</li>
 <li><strong>Driver detection must cover all vendors</strong>, including proprietary drivers like <code>"nvidia"</code> and <code>"nouveau"</code>. Unrecognized drivers fall through to <code>"unknown"</code> which breaks skip logic.</li>
 <li><strong>Run with <code>RUST_LOG=debug</code> on real hardware</strong> for manual QA before considering changes complete — unit tests cannot verify GPU detection or NVML interaction.</li>
 <li><strong>Fail-fast with diagnostics</strong>: When an external binary returns zero results while hardware exists in sysfs, log a <code>warn!</code> message rather than silently returning empty data.</li>
@@ -1424,10 +1450,10 @@ hotfix/* ──┘
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>

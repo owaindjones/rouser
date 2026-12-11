@@ -19,7 +19,7 @@
       
       
       <link rel="icon" href="assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -27,7 +27,7 @@
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
       
       
 
@@ -494,6 +494,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#prediction-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Prediction Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#prediction-section-adaptive-cooldown-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        [prediction] Section — Adaptive Cooldown Extension
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#inhibition-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -681,6 +709,33 @@
     
   
     Metrics Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="prediction-model.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
   
 
     
@@ -988,6 +1043,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#prediction-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Prediction Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#prediction-section-adaptive-cooldown-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        [prediction] Section — Adaptive Cooldown Extension
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#inhibition-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1164,8 +1247,9 @@ total_threshold = 25.0
 ema_alpha = 0.7
 
 [metrics.gpu]
-threshold = 15.0      # GPU usage threshold (percentage)
-ema_alpha = 0.7       # EMA smoothing factor
+per_gpu_threshold = 25.0    # Per-GPU utilization percentage that triggers inhibition
+total_threshold = 40.0      # System-wide average GPU utilization threshold (both use OR logic)
+ema_alpha = 0.7             # EMA smoothing factor
 
 [metrics.network]
 threshold = 10.0      # Network I/O threshold (Mbps)
@@ -1182,6 +1266,11 @@ exclude_device_prefixes = [&quot;loop&quot;, &quot;fd&quot;, &quot;sr&quot;, &qu
 [timing]
 duration_threshold = &quot;5s&quot;    # Min time above threshold before inhibiting sleep
 cooldown_duration = &quot;10s&quot;     # Time below threshold before releasing inhibition
+
+[prediction]
+update_interval = &quot;30s&quot;              # Seconds between averaged snapshots; must be &gt;= root update_interval
+history_length = &quot;30d&quot;               # Keep this much historical data; older entries pruned periodically
+max_extension_time = &quot;1h&quot;            # Maximum additional time for predictive cooldown extension
 
 [inhibitor]
 what = &quot;shutdown:idle&quot;     # Lock type: idle, sleep, suspend, shutdown (colon-separated)
@@ -1246,7 +1335,7 @@ mode = &quot;block&quot;             # Mode: block, delay, block-weak
 </tbody>
 </table>
 <h3 id="metricsgpu-gpu-usage-threshold"><code>[metrics.gpu]</code> — GPU Usage Threshold</h3>
-<p>Per-device GPU collection (NVIDIA via NVML, AMD/Intel via sysfs). Each detected GPU is compared independently against this threshold.</p>
+<p>Per-device GPU collection (NVIDIA via NVML, AMD/Intel via sysfs). Both thresholds use OR logic — exceeding either one triggers inhibition.</p>
 <table>
 <thead>
 <tr>
@@ -1258,10 +1347,16 @@ mode = &quot;block&quot;             # Mode: block, delay, block-weak
 </thead>
 <tbody>
 <tr>
-<td><code>threshold</code></td>
+<td><code>per_gpu_threshold</code></td>
 <td>f64</td>
-<td><code>15.0</code></td>
-<td>GPU usage percentage above which to inhibit sleep</td>
+<td><code>25.0</code></td>
+<td>Per-GPU utilization percentage above which to inhibit sleep</td>
+</tr>
+<tr>
+<td><code>total_threshold</code></td>
+<td>f64</td>
+<td><code>40.0</code></td>
+<td>System-wide average GPU utilization threshold (both use OR logic)</td>
 </tr>
 <tr>
 <td><code>ema_alpha</code></td>
@@ -1368,6 +1463,41 @@ mode = &quot;block&quot;             # Mode: block, delay, block-weak
 </tbody>
 </table>
 <p><strong>Note</strong>: There is no <code>idle_duration</code> field — the cooldown mechanism replaces it. A metric exceeding threshold for at least <code>duration_threshold</code> triggers inhibition; all metrics below their respective thresholds for at least <code>cooldown_duration</code> releases inhibition. See <a href="d-bus-inhibition.html">d-bus-inhibition.md</a> for details on how inhibition works.</p>
+<h2 id="prediction-configuration">Prediction Configuration</h2>
+<h3 id="prediction-section-adaptive-cooldown-extension"><code>[prediction]</code> Section — Adaptive Cooldown Extension</h3>
+<p>The prediction module uses an unsupervised NG-RC (Narmala-Gated Reservoir Computing) neural network to learn historical system metric patterns over days and weeks, then dynamically extends the post-idle cooldown duration when learned patterns indicate likely continued active use. This reduces false-positive sleep inhibition during typical work hours while still allowing sleep during known idle periods (e.g., late nights). See <a href="prediction-model.html">prediction-model.md</a> for a detailed explanation of how the model works.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>update_interval</code></td>
+<td>duration</td>
+<td><code>"30s"</code></td>
+<td>Seconds between averaged snapshots written to history log. Must be greater than or equal to the root <code>update_interval</code>. Metrics from each tick are accumulated and averaged, then a single snapshot is flushed every N ticks where N = update_interval / root_update_interval. Set to <code>"0s"</code> to disable prediction entirely.</td>
+</tr>
+<tr>
+<td><code>history_length</code></td>
+<td>duration</td>
+<td><code>"30d"</code></td>
+<td>Amount of historical data to retain. Older entries and files are pruned automatically. Uses humantime format: <code>"7d"</code>, <code>"30d"</code>, <code>"90d"</code></td>
+</tr>
+<tr>
+<td><code>max_extension_time</code></td>
+<td>duration</td>
+<td><code>"1h"</code></td>
+<td>Maximum additional time added to the cooldown duration by prediction. The model will never extend beyond this cap, even if historical patterns suggest it. Uses humantime format: <code>"5m"</code>, <code>"30m"</code>, <code>"1h"</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>How prediction works</strong>: rouser uses a machine learning model called NG-RC (Next Generation Reservoir Computing) that learns your system's normal usage patterns by tracking CPU, GPU, network, and disk metrics over time. It predicts whether current activity is "normal idle" or "unusually active" based on how much the model's prediction error has grown — a high error means something unusual is happening and you probably shouldn't sleep yet. The ML internals (temporal lookback window of 5 snapshots, polynomial feature complexity) are auto-configured with sensible defaults tuned for system metrics monitoring. No user-facing tuning needed.</p>
+<p><strong>Data storage</strong>: Historical data is stored as binary files (<code>history.log.YYYYMMDD</code>) using bincode v2 serialization under <code>$XDG_STATE_HOME/rouser/</code> (defaults to <code>~/.local/state/rouser/</code>, or <code>/var/lib/rouser/</code> when running as root). Files are date-partitioned for efficient pruning.</p>
 <h2 id="inhibition-configuration">Inhibition Configuration</h2>
 <h3 id="inhibitor-section"><code>[inhibitor]</code> Section</h3>
 <table>
@@ -1442,7 +1572,7 @@ RUST_LOG=debug rouser -c /etc/rouser/config.toml --dry-run
 <p>There are no <code>ROUSER_*</code> environment variable overrides for configuration values — all settings must come from the TOML file or be overridden at runtime via CLI flags.</p>
 <h2 id="best-practices">Best Practices</h2>
 <ol>
-<li><strong>Start with conservative thresholds</strong>: Begin with higher per-core CPU (80%) and GPU (15%) thresholds, then lower them based on observed baselines from dry-run logs</li>
+<li><strong>Start with conservative thresholds</strong>: Begin with higher per-core CPU (80%), per-GPU (15%), and total GPU average (15%) thresholds, then lower them based on observed baselines from dry-run logs</li>
 <li><strong>Use EMA smoothing</strong>: Default alpha values provide a good balance between responsiveness and noise filtering for your workload</li>
 <li><strong>Test before production</strong>: Always use <code>--dry-run</code> mode to verify thresholds before deploying in daemon mode</li>
 <li><strong>Review logs regularly</strong>: Use debug logging (<code>RUST_LOG=debug</code>) to understand your system's baseline activity before finalizing thresholds</li>
@@ -1451,6 +1581,7 @@ RUST_LOG=debug rouser -c /etc/rouser/config.toml --dry-run
 <ul>
 <li><a href="command-line.html">Command Line Reference</a> — All CLI arguments and usage examples</li>
 <li><a href="metrics-overview.html">Metrics Overview</a> — How CPU, GPU, network, and disk metrics are collected</li>
+<li><a href="prediction-model.html">Prediction Model</a> — How adaptive cooldown extension works from historical patterns</li>
 <li><a href="d-bus-inhibition.html">D-Bus Inhibition</a> — How sleep inhibition works under the hood</li>
 </ul>
 
@@ -1502,10 +1633,10 @@ RUST_LOG=debug rouser -c /etc/rouser/config.toml --dry-run
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>

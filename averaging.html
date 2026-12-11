@@ -9,7 +9,7 @@
       
       
       
-        <link rel="prev" href="metrics-overview.html">
+        <link rel="prev" href="prediction-model.html">
       
       
         <link rel="next" href="d-bus-inhibition.html">
@@ -19,7 +19,7 @@
       
       
       <link rel="icon" href="assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -27,7 +27,7 @@
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
       
       
 
@@ -390,6 +390,33 @@
     
   
     Metrics Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="prediction-model.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
   
 
     
@@ -1344,8 +1371,9 @@ threshold = 80.0
 ema_alpha = 0.1        # Default smoothing for CPU
 
 [metrics.gpu]
-threshold = 90.0
-ema_alpha = 0.2        # More responsive for GPU
+per_gpu_threshold = 90.0    # Per-GPU max usage threshold
+total_threshold = 85.0      # System-wide average threshold (both use OR logic)
+ema_alpha = 0.2             # More responsive for GPU
 
 [metrics.network]
 threshold = 100.0
@@ -1393,12 +1421,13 @@ ema_alpha = 0.1        # Standard smoothing for disk I/O
 </tbody>
 </table>
 <h3 id="per-gpu-ema-smoothing">Per-GPU EMA Smoothing</h3>
-<p>Each detected GPU applies the same <code>ema_alpha</code> from <code>[metrics.gpu]</code>, but independently. There is no per-GPU config override — the threshold and smoothing factor apply uniformly to all GPUs:</p>
+<p>Each detected GPU applies the same <code>ema_alpha</code> from <code>[metrics.gpu]</code>, but independently. There is no per-GPU config override — both thresholds and the smoothing factor apply uniformly to all GPUs:</p>
 <pre><code class="language-toml">[metrics.gpu]
-threshold = 90.0    # Applies to ALL detected GPUs
-ema_alpha = 0.2     # Applied per-device, not globally averaged
+per_gpu_threshold = 90.0    # Per-GPU max usage threshold (applies to ALL detected GPUs)
+total_threshold = 85.0      # System-wide average threshold
+ema_alpha = 0.2             # Applied per-device, not globally averaged
 </code></pre>
-<p>This means card0(nvidia) at 95% and card1(amdgpu) at 87% are each compared against the same threshold independently — one exceeding it triggers inhibition regardless of the other's state.</p>
+<p>This means card0(nvidia) at 95% and card1(amdgpu) at 87% are each compared against the <code>per_gpu_threshold</code> independently — one exceeding it triggers inhibition regardless of the other's state. The system-wide average is also checked: if both GPUs hover near <code>total_threshold</code>, that alone can trigger inhibition even if neither per-GPU value exceeds its threshold.</p>
 <h2 id="threshold-evaluation">Threshold Evaluation</h2>
 <h3 id="duration-threshold">Duration Threshold</h3>
 <p>Before inhibiting sleep, a metric must exceed its threshold for the configured duration:</p>
@@ -1427,19 +1456,19 @@ duration_threshold = &quot;30s&quot;  # Must exceed threshold for 30 seconds
 <li>All metrics fall below their respective thresholds (using smoothed values)</li>
 <li>The <code>cooldown_duration</code> timer starts</li>
 <li>If all metrics stay below for the full cooldown period, inhibition is released</li>
-<li>If any metric exceeds its threshold during cooldown, the timer resets</li>
+<li>If a metric exceeds its threshold during cooldown, the timer <em>freezes</em> across that excursion — the paused time does not count toward elapsed, and the countdown resumes where it left off when metrics drop below again. This applies to excursions of any length: pauses inside one work session (e.g. gaps between LLM inference chunks) never reset the countdown or clear an announced predictive cooldown extension. Inhibition stays held throughout; a fresh prediction cycle begins only after inhibition is actually released and later re-acquired.</li>
 </ol>
 <p><strong>Example</strong>:</p>
-<pre><code>Time | CPU  | Cooldown Timer | Action
------|------|----------------|--------
-30s  | 100% | N/A            | Already inhibiting (above 80%)
-35s  |  70% | 5s             | Below threshold, cooldown starts
-40s  |  65% | 10s            | Continue waiting
-45s  |  85% | RESET          | Above threshold — timer resets
-50s  |  90% | N/A            | Still inhibiting (above 80%)
-60s  |  70% | 5s             | Below threshold, cooldown restarts
-...  |  ... | ...            | ...
-120s |  65% | 60s            | RELEASE INHIBITION
+<pre><code>Time | CPU  | Cooldown Timer      | Action
+-----|------|---------------------|--------
+30s  | 100% | N/A                 | Already inhibiting (above 80%)
+35s  |  70% | 0s                  | Below threshold, cooldown starts
+40s  |  65% | 5s                  | Continue waiting
+45s  |  85% | FROZEN at 5s        | Burst — cooldown clock pauses across the excursion
+55s  |  90% | FROZEN at 5s        | Still bursting; inhibition stays held throughout
+62s  |  70% | 10s                 | Metrics below again (~17s excursion not counted)
+...  |  ... | ...                 | ...
+112s |  65% | 60s net             | RELEASE INHIBITION once net idle reaches cooldown_duration
 </code></pre>
 <h3 id="cooldown-duration-re-inhibition-prevention">Cooldown Duration — Re-inhibition Prevention</h3>
 <p>After releasing inhibition, rouser waits before re-inhibiting:</p>
@@ -1551,8 +1580,9 @@ total_threshold = 60.0
 ema_alpha = 0.1        # Default smoothing for CPU
 
 [metrics.gpu]
-threshold = 90.0
-ema_alpha = 0.2
+per_gpu_threshold = 90.0    # Per-GPU max usage threshold
+total_threshold = 75.0      # System-wide average threshold (both use OR logic)
+ema_alpha = 0.2             # EMA smoothing for GPU
 
 [metrics.network]
 threshold = 50.0
@@ -1580,8 +1610,9 @@ total_threshold = 70.0
 ema_alpha = 0.15       # More responsive for compilation bursts
 
 [metrics.gpu]
-threshold = 95.0
-ema_alpha = 0.2        # Responsive for GPU workloads
+per_gpu_threshold = 95.0    # Per-GPU max usage threshold (high for gaming)
+total_threshold = 80.0      # System-wide average threshold (both use OR logic)
+ema_alpha = 0.2             # EMA smoothing for GPU
 
 [metrics.network]
 threshold = 100.0
@@ -1609,8 +1640,9 @@ total_threshold = 60.0
 ema_alpha = 0.2        # Quick spike detection
 
 [metrics.gpu]
-threshold = 90.0
-ema_alpha = 0.25       # Very responsive for gaming GPU activity
+per_gpu_threshold = 90.0     # Per-GPU max usage threshold (high for gaming)
+total_threshold = 85.0       # System-wide average threshold (both use OR logic)
+ema_alpha = 0.25             # Very responsive for gaming GPU activity
 
 [timing]
 duration_threshold = &quot;15s&quot;   # Shorter threshold — gamers prefer instant response
@@ -1675,10 +1707,10 @@ mode = &quot;block&quot;
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>

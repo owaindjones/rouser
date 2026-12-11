@@ -1,0 +1,1351 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+      
+        <link rel="prev" href="metrics-overview.html">
+      
+      
+        <link rel="next" href="averaging.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Prediction Model - rouser</title>
+      
+    
+    
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#prediction-model" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="index.html" title="rouser" class="md-header__button md-logo" aria-label="rouser" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            rouser
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Prediction Model
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/owaindjones/rouser" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    owaindjones/rouser
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="index.html" title="rouser" class="md-nav__button md-logo" aria-label="rouser" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    rouser
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/owaindjones/rouser" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    owaindjones/rouser
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="introduction.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="installation.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="configuration.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="command-line.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command Line
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="systemd-user-service.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Systemd User Service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="metrics-overview.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Metrics Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="prediction-model.html" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#overview" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overview
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Overview">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#architecture-feature-vectors-unsupervised-learning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Architecture: Feature Vectors → Unsupervised Learning
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-collection-and-averaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data Collection and Averaging
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#rate-of-change-delta-features" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate-of-Change (Delta) Features
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gap-handling-via-zero-fill-interpolation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gap Handling via Zero-Fill Interpolation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#storage-layout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage Layout
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-prediction-works" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How Prediction Works
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How Prediction Works">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#step-1-load-and-normalize-history-entries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 1: Load and Normalize History Entries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-2-convert-entries-to-feature-vectors-and-train-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 2: Convert Entries to Feature Vectors and Train Model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-3-anomaly-scoring-and-extension-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 3: Anomaly Scoring and Extension Mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-4-confidence-scaling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 4: Confidence Scaling
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prediction-timing-update_interval-not-every-tick" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction Timing: update_interval, Not Every Tick
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pruning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pruning
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration-tuning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration Tuning
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration Tuning">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-to-increase-max_extension_time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When to Increase max_extension_time
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-to-decrease-max_extension_time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When to Decrease max_extension_time
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#disabling-prediction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Disabling Prediction
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#debugging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Debugging
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-also" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See Also
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="averaging.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Averaging & EMA Smoothing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="d-bus-inhibition.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    D-Bus Inhibition
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="security.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="developer-guide.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="ci-workflow.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI Workflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#overview" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overview
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Overview">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#architecture-feature-vectors-unsupervised-learning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Architecture: Feature Vectors → Unsupervised Learning
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-collection-and-averaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data Collection and Averaging
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#rate-of-change-delta-features" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate-of-Change (Delta) Features
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gap-handling-via-zero-fill-interpolation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gap Handling via Zero-Fill Interpolation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#storage-layout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage Layout
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-prediction-works" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How Prediction Works
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How Prediction Works">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#step-1-load-and-normalize-history-entries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 1: Load and Normalize History Entries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-2-convert-entries-to-feature-vectors-and-train-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 2: Convert Entries to Feature Vectors and Train Model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-3-anomaly-scoring-and-extension-mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 3: Anomaly Scoring and Extension Mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-4-confidence-scaling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step 4: Confidence Scaling
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prediction-timing-update_interval-not-every-tick" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction Timing: update_interval, Not Every Tick
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pruning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pruning
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration-tuning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration Tuning
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration Tuning">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-to-increase-max_extension_time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When to Increase max_extension_time
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-to-decrease-max_extension_time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When to Decrease max_extension_time
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#disabling-prediction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Disabling Prediction
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#debugging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Debugging
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-also" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See Also
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="prediction-model">Prediction Model</h1>
+<p>The prediction module provides adaptive cooldown extension based on historical system usage patterns. When metrics drop below inhibition thresholds, rouser consults its learned models to determine whether it should extend the idle wait period before releasing sleep inhibition — reducing false-positive wake-ups during typical active-use hours.</p>
+<h2 id="overview">Overview</h2>
+<p>Without prediction, rouser releases sleep inhibition after a fixed <code>cooldown_duration</code> (default 10s) of all metrics being below threshold. With prediction enabled, if historical patterns indicate that similar usage levels are typically followed by renewed activity, rouser extends this wait period by up to <code>max_extension_time</code>.</p>
+<p>The model uses an <strong>unsupervised streaming neural network</strong> — specifically a Narmala-Gated Reservoir Computing (NG-RC) architecture from the <a href="https://crates.io/crates/irithyll">irithyll</a> crate. Unlike the previous histogram-based approach that bucketed data by time-of-day, this model treats each metric dimension as an independent feature and learns normal usage patterns without requiring labeled training data.</p>
+<h3 id="architecture-feature-vectors-unsupervised-learning">Architecture: Feature Vectors → Unsupervised Learning</h3>
+<p>Each history entry (flushed every <code>[prediction].update_interval</code>, default 30s) is converted into a fixed-size <strong>feature vector</strong> of six normalized values:</p>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Source</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPU per-core max</td>
+<td><code>/proc/stat</code></td>
+<td>Highest individual core usage across all cores (0–100%)</td>
+</tr>
+<tr>
+<td>CPU total average</td>
+<td><code>/proc/stat</code></td>
+<td>Average utilization across all cores weighted by frequency (0–100%)</td>
+</tr>
+<tr>
+<td>GPU per-GPU max</td>
+<td>NVML / sysfs</td>
+<td>Maximum GPU utilization across all detected GPUs (0–100%)</td>
+</tr>
+<tr>
+<td>GPU total average</td>
+<td>NVML / sysfs</td>
+<td>Mean utilization averaged across all GPUs (0–100%)</td>
+</tr>
+<tr>
+<td>Network I/O</td>
+<td><code>/proc/net/dev</code></td>
+<td>Total throughput in Mbps across all monitored interfaces</td>
+</tr>
+<tr>
+<td>Disk activity</td>
+<td><code>/proc/diskstats</code></td>
+<td>Combined read + write throughput in MB/s</td>
+</tr>
+</tbody>
+</table>
+<p>The model is <strong>unsupervised</strong> — it learns what "normal" system usage looks like by continuously updating its weights at each prediction <code>update_interval</code>. When metrics drop below inhibition thresholds, the model evaluates how anomalous the current state is compared to learned patterns. Higher anomaly scores produce longer cooldown extensions.</p>
+<h3 id="data-collection-and-averaging">Data Collection and Averaging</h3>
+<p>rouser collects raw metrics every root <code>update_interval</code> seconds (default 1s). It accumulates these per-tick samples in memory and writes an <strong>averaged snapshot</strong> at a longer interval defined by <code>[prediction].update_interval</code> (default 30s).</p>
+<p>For example, with root <code>update_interval = "1s"</code> and prediction <code>update_interval = "30s"</code>, rouser collects 30 raw samples per minute, computes their arithmetic mean for each metric dimension, then writes one averaged data point to the history log. This produces smoother historical data that better represents sustained usage patterns rather than momentary spikes.</p>
+<h3 id="rate-of-change-delta-features">Rate-of-Change (Delta) Features</h3>
+<p>Deltas are computed on-the-fly at prediction time by comparing consecutive flushed entries: <code>delta = (current - previous) / elapsed_time</code>. This avoids storing redundant rate-of-change data while preserving the ability to detect rising or falling trends across the historical record.</p>
+<p>The following deltas are computed per-entry-pair:
+- <strong>CPU</strong>: per-core max and total average change in %/s
+- <strong>GPU</strong>: per-GPU max and total average change in %/s
+- <strong>Network</strong>: throughput change in Mbps/s
+- <strong>Disk</strong>: throughput change in MB/s/s</p>
+<p>These deltas feed into the trend signal, which provides an additional dimension beyond raw metric values — helping distinguish between a temporary dip during active work versus genuine inactivity.</p>
+<h3 id="gap-handling-via-zero-fill-interpolation">Gap Handling via Zero-Fill Interpolation</h3>
+<p>When the computer is shut down or sleeping, no data points are written to the history log. Without correction, this creates a temporal gap that would cause the prediction model to be overfit on active-period data only — it would see high activity during those gaps and incorrectly predict future activity.</p>
+<p>To address this, rouser detects gaps between consecutive entries at prediction time — any gap exceeding <code>[prediction].update_interval</code> is considered a large gap (e.g., &gt;30s with default config). Rouser inserts <strong>synthetic zero-value entries</strong> at <code>update_interval</code> intervals within such gaps. These synthetic records have all metric values set to 0 and <code>inhibited: false</code>, representing idle periods where no activity was recorded because the system was powered off or sleeping. Synthetic entries exist only in memory during prediction; they are never written to history log files.</p>
+<p>This approach ensures the model sees a complete picture of both active and inactive periods, producing more accurate cooldown extensions that account for normal downtime patterns. Gap-filled entries ARE included in feature vector construction — their all-zero values represent legitimate idle states that contribute to learning "normal" baselines.</p>
+<h2 id="storage-layout">Storage Layout</h2>
+<p>History files follow the naming pattern <code>history.log.YYYYMMDD</code> under:</p>
+<ul>
+<li><strong>User mode</strong>: <code>$XDG_STATE_HOME/rouser/</code> (defaults to <code>~/.local/state/rouser/</code>)</li>
+<li><strong>Root mode</strong>: <code>/var/lib/rouser/</code></li>
+</ul>
+<p>Each file contains only data points from that specific calendar day. Files are appended sequentially — new entries are written as binary blobs with a 4-byte length prefix followed by the bincode-encoded serde struct. This allows efficient streaming reads without loading entire files into memory for size estimation.</p>
+<h2 id="how-prediction-works">How Prediction Works</h2>
+<h3 id="step-1-load-and-normalize-history-entries">Step 1: Load and Normalize History Entries</h3>
+<p>On initialization, rouser scans all existing history files and loads entries. At prediction time (when metrics drop below thresholds), it:</p>
+<ol>
+<li>Selects recent entries within a timestamp window — entries where <code>timestamp &gt;= current_time - max_extension_time</code> (e.g., the last hour with default config).</li>
+<li>Filters out synthetic zero-value gap-filled entries from training data to prevent the model from learning idle-state patterns as "normal active use." However, these entries remain in history for baseline anomaly scoring.</li>
+<li>Computes on-the-fly deltas between consecutive real entries (<code>(current - previous) / elapsed_time</code>).</li>
+</ol>
+<h3 id="step-2-convert-entries-to-feature-vectors-and-train-model">Step 2: Convert Entries to Feature Vectors and Train Model</h3>
+<p>Each selected entry is converted into a normalized feature vector — values are scaled using running statistics (mean, standard deviation) computed from the full history. The NG-RC reservoir computing model receives one sample at a time via its <code>StreamingLearner</code> trait, updating weights incrementally:</p>
+<pre><code class="language-rust">// At each prediction update_interval:
+for entry in recent_entries {
+    let features = feature_vector_from_entry(entry); // 6 normalized values
+    ml_predictor.train(&amp;features, &amp;target_value)?;   // Online weight update
+}
+</code></pre>
+<p>The NG-RC architecture uses a fixed random reservoir of neurons with delay embeddings to capture temporal patterns. Its key properties:
+- <strong>O(k²) memory</strong> where k = temporal lookback window (default 5 snapshots, fixed at build time)
+- <strong>One sample at a time</strong> training — no batches, no retraining from scratch
+- <strong>Temporal awareness</strong> through delay buffers that create polynomial features from past states
+- <strong>Concept drift adaptation</strong> via automatic weight adjustment when data distribution shifts</p>
+<h3 id="step-3-anomaly-scoring-and-extension-mapping">Step 3: Anomaly Scoring and Extension Mapping</h3>
+<p>The model evaluates the current metrics as a feature vector. Since this is unsupervised, scoring is based on reconstruction error or prediction confidence — how well can the model predict today's state given what it has learned from historical patterns?</p>
+<p>If the anomaly score exceeds a configurable threshold (default 0.3), rouser extends the cooldown:</p>
+<pre><code>if anomaly_score &gt; min_threshold {
+    additional_time = interpolate(anomaly_score, max_extension_time)
+} else {
+    additional_time = 0  // Use standard cooldown_duration
+}
+</code></pre>
+<p>The score-to-extension mapping uses linear interpolation between <code>min_threshold</code> (default 0.3 → zero extension) and maximum observed anomaly levels (mapped to full <code>max_extension_time</code>). This produces smooth transitions rather than binary on/off behavior.</p>
+<h3 id="step-4-confidence-scaling">Step 4: Confidence Scaling</h3>
+<p>The model reports a confidence value based on total data points collected:</p>
+<table>
+<thead>
+<tr>
+<th>Data Points</th>
+<th>Confidence</th>
+<th>Interpretation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>&lt;50</td>
+<td>0.1</td>
+<td>Insufficient data — extension unlikely to be meaningful</td>
+</tr>
+<tr>
+<td>&lt;500</td>
+<td>0.3</td>
+<td>Some pattern recognition, but noisy</td>
+</tr>
+<tr>
+<td>&lt;5,000</td>
+<td>0.6</td>
+<td>Good statistical basis for predictions</td>
+</tr>
+<tr>
+<td>&gt;=5,000</td>
+<td>0.9</td>
+<td>Strong confidence in learned patterns</td>
+</tr>
+</tbody>
+</table>
+<p>Confidence is reported via logging only — it does not affect the extension calculation itself. The minimum threshold of 10 data points before any prediction is made provides a basic safety gate against completely uninformed extensions.</p>
+<h2 id="prediction-timing-update_interval-not-every-tick">Prediction Timing: update_interval, Not Every Tick</h2>
+<p>The cooldown extension prediction runs at the same cadence as history flushes — every <code>[prediction].update_interval</code> seconds (default 30s). This avoids redundant computation since the underlying data only changes when new averaged snapshots are written to disk. The model trains on newly available entries and produces a fresh prediction each time, rather than re-evaluating at every root <code>update_interval</code> tick.</p>
+<h2 id="pruning">Pruning</h2>
+<p>History files older than <code>history_length</code> are automatically pruned on each tick cycle. The pruning function:</p>
+<ol>
+<li>Computes a cutoff date by subtracting <code>history_length</code> duration from today</li>
+<li>Scans the history directory for files matching <code>history.log.YYYYMMDD</code> pattern</li>
+<li>Validates that filenames contain exactly 8 ASCII digits after the prefix (preventing path traversal via malicious filenames)</li>
+<li>Deletes only confirmed regular files (symlinks and directories skipped)</li>
+<li>Deduplicates by date — pruning runs at most once per calendar day</li>
+</ol>
+<p>Pruning activity is logged: debug-level for each file removed, info-level summary when files are actually deleted. If no files need pruning (either because retention period hasn't passed or already pruned today), the operation returns silently.</p>
+<h2 id="configuration-tuning">Configuration Tuning</h2>
+<h3 id="when-to-increase-max_extension_time">When to Increase <code>max_extension_time</code></h3>
+<p>If rouser frequently releases inhibition and then re-inhibits within minutes during active work sessions, increase the extension cap:</p>
+<pre><code class="language-toml">[prediction]
+max_extension_time = &quot;2h&quot;   # Extend up to 2 hours beyond standard cooldown
+</code></pre>
+<h3 id="when-to-decrease-max_extension_time">When to Decrease <code>max_extension_time</code></h3>
+<p>If rouser keeps the system awake longer than necessary (e.g., on a server that only needs brief inhibition during maintenance windows), reduce the cap:</p>
+<pre><code class="language-toml">[prediction]
+max_extension_time = &quot;15m&quot;  # Short maximum extension for bursty workloads
+</code></pre>
+<h3 id="disabling-prediction">Disabling Prediction</h3>
+<p>Set <code>update_interval</code> to zero to disable all prediction while keeping metrics collection active:</p>
+<pre><code class="language-toml">[prediction]
+update_interval = &quot;0s&quot;   # Disables prediction entirely
+</code></pre>
+<h2 id="debugging">Debugging</h2>
+<p>Enable debug logging to see the full prediction lifecycle:</p>
+<pre><code class="language-bash">RUST_LOG=debug rouser --dry-run
+</code></pre>
+<p>Key log messages:</p>
+<ul>
+<li><strong>Startup</strong>: <code>Loaded N history entries from ...</code> followed by <code>Prediction model initialized with M historical data points</code> — shows raw entries loaded; gap-filling and trend computation happen at prediction time, not during startup</li>
+<li><strong>Per-interval flush</strong>: <code>Flushed averaged snapshot #N (CPU max=X.X%, GPU max=Y.Y% avg=Z.Z%, net=X.XXMB/s, disk=X.XXMB/s), time={week_of_year}, accumulated_ticks=N</code> — logged when accumulated metrics are written as one averaged entry after N ticks; feature vectors are computed from these snapshots</li>
+<li><strong>Pruning activity</strong>: Per-file debug lines when files are removed, plus an info-level summary once per day with <code>Pruned N old history files (retention: ...)</code></li>
+<li><strong>Prediction query</strong>: <code>Predicted cooldown: +Xdur (base_score=S.SS, trend_multiplier=T.TT, adjusted_score=S.SS, data_points=N, confidence=C.CC)</code> — shown when transitioning from inhibited to below-threshold state; includes the base anomaly score and the trend multiplier applied from delta features</li>
+</ul>
+<h2 id="see-also">See Also</h2>
+<ul>
+<li><a href="configuration.html">Configuration Reference</a> — All <code>[prediction]</code> config options with defaults</li>
+<li><a href="metrics-overview.html">Metrics Overview</a> — How CPU, GPU, network, disk metrics are collected</li>
+<li><a href="d-bus-inhibition.html">D-Bus Inhibition</a> — How sleep inhibition works under the hood</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

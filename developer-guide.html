@@ -19,7 +19,7 @@
       
       
       <link rel="icon" href="assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -27,7 +27,7 @@
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
       
       
 
@@ -390,6 +390,33 @@
     
   
     Metrics Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="prediction-model.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
   
 
     
@@ -2093,10 +2120,10 @@ impl ThresholdManager {
 
     pub fn check(&amp;self, config: &amp;Config) -&gt; bool {
         // Check each metric against its threshold using smoothed values
-        let cpu_ok = self.check_metric(&amp;self.cpu_state, metrics.cpu.usage(), config.metrics.cpu.threshold);
-        let gpu_ok = self.gpu_states.iter().all(|state| {
-            self.check_metric(state, /* GPU value */, config.metrics.gpu.threshold)
-        });
+        let cpu_ok = self.check_metric(&amp;self.cpu_state, metrics.cpu.usage(), config.metrics.cpu.per_core_threshold);
+        let gpu_agg = GpuAggregate::from_gpus(&amp;metrics.gpu_usage);
+        let gpu_ok = gpu_agg.per_gpu_max &gt; config.metrics.gpu.per_gpu_threshold
+            || gpu_agg.total_average &gt; config.metrics.gpu.total_threshold;
         // ... similar for network and disk
         cpu_ok || gpu_ok || /* others */ false
     }
@@ -2174,18 +2201,24 @@ impl SleepInhibitor for CustomInhibitor {
 <p>Add inhibitor selection to config:</p>
 <pre><code class="language-rust">#[derive(Debug, Deserialize)]
 pub struct InhibitionConfig {
-    #[serde(default = &quot;default_inhibitor_type&quot;)]
+    #[serde(default)]
     pub inhibitor_type: String,  // &quot;login1&quot;, &quot;custom&quot;, etc.
 
-    #[serde(default = &quot;default_what&quot;)]
+    #[serde(default)]
     pub what: String,
 
-    #[serde(default = &quot;default_mode&quot;)]
+    #[serde(default)]
     pub mode: String,
 }
 
-fn default_inhibitor_type() -&gt; String {
-    &quot;login1&quot;.to_string()
+impl Default for InhibitionConfig {
+    fn default() -&gt; Self {
+        Self {
+            inhibitor_type: &quot;login1&quot;.to_string(),
+            what: &quot;shutdown:idle&quot;.to_string(),
+            mode: &quot;block&quot;.to_string(),
+        }
+    }
 }
 </code></pre>
 <h3 id="step-4-factory-pattern-for-inhibitors">Step 4: Factory Pattern for Inhibitors</h3>
@@ -2616,10 +2649,10 @@ cargo doc --open
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>

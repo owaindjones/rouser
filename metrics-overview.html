@@ -12,14 +12,14 @@
         <link rel="prev" href="systemd-user-service.html">
       
       
-        <link rel="next" href="averaging.html">
+        <link rel="next" href="prediction-model.html">
       
       
         
       
       
       <link rel="icon" href="assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -27,7 +27,7 @@
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
       
       
 
@@ -649,10 +649,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#aggregation-strategy-per-device-reporting-over-averaging" class="md-nav__link">
+  <a href="#aggregation-strategy-dual-thresholds-with-per-device-reporting" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Aggregation Strategy — Per-Device Reporting Over Averaging
+        Aggregation Strategy — Dual Thresholds with Per-Device Reporting
       
     </span>
   </a>
@@ -1109,6 +1109,33 @@
   
   
     <li class="md-nav__item">
+      <a href="prediction-model.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="averaging.html" class="md-nav__link">
         
   
@@ -1471,10 +1498,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#aggregation-strategy-per-device-reporting-over-averaging" class="md-nav__link">
+  <a href="#aggregation-strategy-dual-thresholds-with-per-device-reporting" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Aggregation Strategy — Per-Device Reporting Over Averaging
+        Aggregation Strategy — Dual Thresholds with Per-Device Reporting
       
     </span>
   </a>
@@ -2104,7 +2131,7 @@ ldconfig -p | grep libnvidia-ml
 </code></pre>
 <p><strong>Implementation</strong>:
 - Dynamically loads <code>libnvidia-ml.so</code> at runtime (graceful fallback if unavailable)
-- Enumerates GPUs by index, matches to sysfs cards via PCI bus ID
+- Enumerates GPUs by index, matches to sysfs cards via PCI bus ID (both sides parsed into numeric <code>domain:bus:device.function</code> tuples so hex case and domain-width differences between NVML and sysfs never prevent matching)
 - Uses <code>nvmlDeviceGetUtilizationRates()</code> for per-GPU compute utilization
 - Falls back to 0% if NVML is unavailable or GPU not supported</p>
 <h4 id="amdintel-gpus">AMD/Intel GPUs</h4>
@@ -2125,13 +2152,15 @@ rocm-smi --showgpuutilization
 - Falls back to 0% if no GPUs detected</p>
 <h3 id="driver-measurement-differences">Driver Measurement Differences</h3>
 <p>NVML, amdgpu, and i915 all report a 0–100% value but measure different things under the hood. NVIDIA's SM kernel utilization, AMD's aggregate IP core activity via SMU firmware, and Intel's GT engine ticks are not directly comparable as percentages. See <a href="gpu-usage-measurement.html">GPU Usage Measurement</a> for a detailed breakdown of what each driver reports and why this doesn't affect rouser's sleep inhibition behavior in practice.</p>
-<h3 id="aggregation-strategy-per-device-reporting-over-averaging">Aggregation Strategy — Per-Device Reporting Over Averaging</h3>
-<p>rouser reports each physical GPU <strong>individually</strong> rather than aggregating across devices. Each detected GPU is compared independently against the configured threshold:</p>
-<pre><code>card0(nvidia): 95%   ← above 90% threshold → inhibits sleep
-card1(amdgpu): 78%  ← below 90% threshold → does not inhibit alone
+<h3 id="aggregation-strategy-dual-thresholds-with-per-device-reporting">Aggregation Strategy — Dual Thresholds with Per-Device Reporting</h3>
+<p>rouser collects each physical GPU <strong>individually</strong> (independent EMA smoothing per device) but uses two aggregate metrics for inhibition decisions: the maximum per-GPU utilization and the system-wide average across all GPUs. Either threshold exceeding its configured value triggers sleep inhibition via OR logic.</p>
+<pre><code>card0(nvidia): 95%   ← above per_gpu_threshold → inhibits sleep (per-device max exceeded)
+card1(amdgpu): 78%    total_average = (95+78)/2 = 86.5%
+                      both thresholds evaluated independently — either triggers inhibition
 </code></pre>
-<p>A single GPU exceeding its threshold triggers inhibition regardless of other GPUs' states. This provides accurate per-GPU logging and prevents one low-usage card from masking a high-usage card's activity.</p>
-<p><strong>EMA Smoothing</strong>: Each device has independent EMA smoothing applied to its readings before comparison against the threshold. The <code>ema_alpha</code> value in <code>[metrics.gpu]</code> controls smoothing strength uniformly across all GPUs.</p>
+<p>A single GPU exceeding <code>per_gpu_threshold</code> OR the system-wide average (<code>total_average</code>) exceeding <code>total_threshold</code> inhibits sleep. This prevents one low-usage card from masking a high-usage card while also catching scenarios where all GPUs are moderately loaded simultaneously (high aggregate even if no single card exceeds its individual threshold).</p>
+<p><strong>History Format</strong>: Each flushed history entry stores a fixed-size <code>GpuSnapshot { per_gpu_max, total_average }</code> rather than a variable-length vector of per-GPU values. This ensures consistent serialization regardless of GPU count — adding or removing GPUs does not break historical data comparison.</p>
+<p><strong>EMA Smoothing</strong>: Each device has independent EMA smoothing applied to its readings before both the debug display and aggregate computation. The <code>ema_alpha</code> value in <code>[metrics.gpu]</code> controls smoothing strength uniformly across all GPUs.</p>
 <h2 id="network-io">Network I/O</h2>
 <h3 id="data-source-procnetdev">Data Source: <code>/proc/net/dev</code></h3>
 <p>rouser reads network statistics from the virtual <code>/proc/net/dev</code> file.</p>
@@ -2442,10 +2471,10 @@ exclude_device_prefixes = [&quot;loop&quot;, &quot;fd&quot;, &quot;sr&quot;, &qu
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>

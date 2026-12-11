@@ -19,7 +19,7 @@
       
       
       <link rel="icon" href="assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -27,7 +27,7 @@
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
       
       
 
@@ -390,6 +390,33 @@
     
   
     Metrics Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="prediction-model.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prediction Model
   
 
     
@@ -841,10 +868,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#automated-action-update-strategy-renovate-dependabot" class="md-nav__link">
+  <a href="#automated-dependency-updates" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Automated Action Update Strategy (Renovate + Dependabot)
+        Automated Dependency Updates
       
     </span>
   </a>
@@ -1307,10 +1334,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#automated-action-update-strategy-renovate-dependabot" class="md-nav__link">
+  <a href="#automated-dependency-updates" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Automated Action Update Strategy (Renovate + Dependabot)
+        Automated Dependency Updates
       
     </span>
   </a>
@@ -1526,6 +1553,7 @@ cargo test
 - <strong>dangerous-triggers</strong>: Workflows triggered by untrusted events (PR forks, issue labels) without safeguards
 - <strong>cache-poisoning</strong>: Malicious artifacts injected via cache keys derived from user input
 - <strong>unpinned-uses</strong>: Actions referenced by mutable tags (e.g., <code>@v4</code>) instead of immutable SHAs
+- <strong>unpinned-images</strong>: Container images referenced by floating tags (e.g., <code>fedora:latest</code>) instead of digests
 - <strong>template-injection</strong>: User-controlled data interpolated into workflow steps
 - <strong>excessive-permissions</strong>: Jobs with more permissions than required</p>
 <p>Add to your CI:</p>
@@ -1579,9 +1607,9 @@ cargo test
 </tr>
 <tr>
 <td>taiki-e/install-action (git-cliff)</td>
-<td><code>@da05eb556833b50ca7fb270969753095bcb9d5ad</code></td>
-<td>latest</td>
-<td>Tool-name reference for git-cliff; uses <code>version: "latest"</code> so always fetches newest release</td>
+<td><code>@v2</code></td>
+<td>v2</td>
+<td>Renovate manages SHA digest updates via <code>helpers:pinGitHubActionDigestsToSemver</code>; tool specified explicitly as <code>tool: git-cliff</code></td>
 </tr>
 <tr>
 <td>actions/upload-artifact</td>
@@ -1603,27 +1631,20 @@ curl -sf &quot;https://api.github.com/repos/OWNER/REPO/git/ref/tags/TAG&quot; \
   | jq -r '.object.sha'
 </code></pre>
 <p>Document any new pinning in this table and add a comment on the <code>uses:</code> line matching the format above.</p>
-<h3 id="automated-action-update-strategy-renovate-dependabot">Automated Action Update Strategy (Renovate + Dependabot)</h3>
-<p>GitHub Actions are a supply-chain attack surface — the <a href="https://unit42.paloaltonetworks.com/github-repo-takeover-malicious-github-actions/">Palo Alto Networks Unit 42 worm</a> demonstrated how compromised actions can inject code into thousands of downstream repos. Pinning to immutable SHAs mitigates tag hijacking, but requires manual updates when action authors release new versions. Two tools automate this safely:</p>
-<p><strong>Renovate (recommended)</strong> — Supports automatic digest pinning with version comment preservation via the <code>helpers:pinGitHubActionDigestsToSemver</code> preset. When enabled in <code>.github/renovate.json</code>:</p>
-<pre><code class="language-json">{
-  &quot;$schema&quot;: &quot;https://docs.renovatebot.com/renovate-schema.json&quot;,
-  &quot;extends&quot;: [
-    &quot;helpers:pinGitHubActionDigestsToSemver&quot;
-  ]
-}
+<p><strong>Container images</strong> are pinned by immutable digest, not just tag — zizmor's <code>unpinned-images</code> audit fails CI on floating references like <code>fedora:latest</code>. The <code>package-rpm-build</code> job currently uses <code>fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c</code> (Fedora 45 stable as of 2026-12-11). Renovate does not manage container digests in workflows, so when a new Fedora stable ships, resolve the manifest-list digest and update both the workflow comment and this note:</p>
+<pre><code class="language-bash"># Resolve the multi-arch manifest-list digest for a given Fedora tag
+TOKEN=$(curl -s &quot;https://auth.docker.io/token?service=registry.docker.io&amp;scope=repository:library/fedora:pull&quot; | jq -r .token)
+curl -sI -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &quot;Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json&quot; \
+  &quot;https://registry-1.docker.io/v2/library/fedora/manifests/&lt;N&gt;&quot; | grep -i docker-content-digest
 </code></pre>
-<p>Renovate will automatically open PRs whenever the pinned version tag (e.g., <code># v4.3.1</code> in a comment) moves to point at a newer commit SHA. It preserves the version comment format, updates the full SHA digest accordingly, and includes release notes in the PR body for review. This is the most complete solution — it handles both initial pinning of bare tags and ongoing digest maintenance.</p>
-<p><strong>Dependabot (built-in)</strong> — GitHub's native dependency updater supports <code>github-actions</code> as a package ecosystem. Configure in <code>.github/dependabot.yml</code>:</p>
-<pre><code class="language-yaml">version: 2
-updates:
-  - package-ecosystem: &quot;github-actions&quot;
-    directory: &quot;/&quot;
-    schedule:
-      interval: &quot;weekly&quot;
-</code></pre>
-<p>Dependabot monitors <code>uses:</code> references against action release tags and opens PRs for version bumps. <strong>Note</strong>: Dependabot updates the tag reference (e.g., <code>@v4</code> → <code>@v4.x.y</code>) but does NOT automatically pin to commit SHAs. To combine Dependabot's convenience with SHA pinning, use it alongside a manual review process or pair it with Renovate's digest mode for existing pinned references.</p>
-<p><strong>Recommendation</strong>: Use both — Dependabot for version bump PRs (e.g., <code>actions/checkout@v4</code> → <code>actions/checkout@v4.3.2</code>) and Renovate for SHA pinning maintenance on workflows that already use full commit SHAs. Renovate's digest updates run independently of version bumps, so they complement rather than conflict with Dependabot.</p>
+<h3 id="automated-dependency-updates">Automated Dependency Updates</h3>
+<p>Both GitHub Actions dependencies and Rust crate dependencies are updated automatically via scheduled dependency bots:</p>
+<ul>
+<li><strong>Renovate</strong> (<code>.github/renovate.json</code>) — Maintains SHA pinning for all <code>uses:</code> references in workflow files via the <code>helpers:pinGitHubActionDigestsToSemver</code> preset. Opens PRs when pinned SHAs need updating to match latest version tags, preserving version comments and including release notes for review.</li>
+<li><strong>Dependabot</strong> (<code>.github/dependabot.yml</code>) — Monitors <code>Cargo.toml</code> and GitHub Actions references on a weekly schedule. Opens PRs for Rust dependency bumps (<code>actions/checkout@v4</code> → <code>@v4.x.y</code>).</li>
+</ul>
+<p>Together they cover all update surfaces: Renovate handles digest maintenance for already-pinned workflow actions; Dependabot handles version bump PRs for both Rust crates and action tags.</p>
 <h3 id="artifact-verification">Artifact Verification</h3>
 <p>All release artifacts are distributed as tarballs with embedded systemd service files and config. The PKGBUILD for Arch Linux computes SHA256 checksums from the actual GitHub release assets during CI generation — never using <code>'SKIP'</code>. This ensures package integrity verification at install time, preventing supply chain attacks where release binaries could be replaced.</p>
 <h3 id="known-cicd-security-patterns-to-avoid">Known CI/CD Security Patterns to Avoid</h3>
@@ -1720,10 +1741,10 @@ cargo audit                 # Run before every commit / PR
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>
