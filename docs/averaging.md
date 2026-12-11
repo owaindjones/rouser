@@ -167,21 +167,23 @@ There is no `idle_duration` field. Instead, release behavior uses the EMA-smooth
 1. All metrics fall below their respective thresholds (using smoothed values)
 2. The `cooldown_duration` timer starts
 3. If all metrics stay below for the full cooldown period, inhibition is released
-4. If any metric exceeds its threshold during cooldown, the timer resets
+4. If a metric exceeds its threshold during cooldown:
+   - **Brief bursts** (above-threshold run shorter than `duration_threshold`) are treated as noise — e.g. gaps between LLM inference chunks. The timer *freezes* across the excursion (that time does not count toward elapsed), and any announced predictive cooldown extension survives untouched.
+   - **Sustained activity** (above threshold for at least `duration_threshold` — the same evidence bar required to acquire inhibition) is a confirmed resumption of work: the cooldown resets for a fresh cycle once metrics drop again, while inhibition stays held throughout.
 
 **Example**:
 
 ```
-Time | CPU  | Cooldown Timer | Action
------|------|----------------|--------
-30s  | 100% | N/A            | Already inhibiting (above 80%)
-35s  |  70% | 5s             | Below threshold, cooldown starts
-40s  |  65% | 10s            | Continue waiting
-45s  |  85% | RESET          | Above threshold — timer resets
-50s  |  90% | N/A            | Still inhibiting (above 80%)
-60s  |  70% | 5s             | Below threshold, cooldown restarts
-...  |  ... | ...            | ...
-120s |  65% | 60s            | RELEASE INHIBITION
+Time | CPU  | Cooldown Timer      | Action
+-----|------|---------------------|--------
+30s  | 100% | N/A                 | Already inhibiting (above 80%)
+35s  |  70% | 0s                  | Below threshold, cooldown starts
+40s  |  65% | 5s                  | Continue waiting
+45s  |  85% | FROZEN at 5s        | Brief burst — timer pauses (< duration_threshold)
+55s  |  90% | FROZEN at 5s        | Still bursting; inhibition stays held throughout
+62s  |  70% | 10s                 | Burst ended (~17s excursion not counted); cooldown resumes
+...  |  ... | ...                 | ...
+112s |  65% | 60s net             | RELEASE INHIBITION once net idle reaches cooldown_duration
 ```
 
 ### Cooldown Duration — Re-inhibition Prevention

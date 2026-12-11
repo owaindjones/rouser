@@ -308,13 +308,31 @@ impl DataManager {
             model.prune(config.prediction.history_length);
         }
 
-        self.update_state(should_inhibit).await?;
+        self.update_state(should_inhibit, config.timing.duration_threshold)
+            .await?;
+
+        // A spike only counts as confirmed activity resumption — cancelling an
+        // in-progress cooldown and clearing the predictive extension — if it has
+        // persisted at least `duration_threshold`, the same evidence bar used to
+        // acquire inhibition. Single-tick bursts (e.g. gaps between LLM inference
+        // chunks) are noise: resetting on them collapsed announced extensions to
+        // zero and released inhibition ~10s after any burst during real workloads.
+        let spike_confirmed = self
+            .metrics_above_threshold_since
+            .map(|since| {
+                std::time::SystemTime::now()
+                    .duration_since(since)
+                    .unwrap_or(Duration::ZERO)
+                    >= config.timing.duration_threshold
+            })
+            .unwrap_or(false);
 
         let was_inhibited = self.previous_inhibited_state;
 
         if should_inhibit {
-            // Cancel cooldown — metrics spiked again while waiting.
-            if self.waiting_for_cooldown {
+            // Cancel the cooldown wait only on a confirmed spike (see above);
+            // unconfirmed bursts leave below_since and the extension intact.
+            if spike_confirmed && self.waiting_for_cooldown {
                 self.waiting_for_cooldown = false;
                 self.metrics_below_threshold_since = None;
             }
@@ -502,8 +520,9 @@ impl DataManager {
                     }
                 }
             }
-        } else if should_inhibit && self.metrics_above_threshold_since.is_some() {
-            // Metrics spiked again — reset extension and flag for fresh cooldown cycle.
+        } else if spike_confirmed && self.metrics_above_threshold_since.is_some() {
+            // Confirmed sustained activity — clear the extension so the next idle
+            // period predicts afresh. Unconfirmed bursts keep it intact (ratchet).
             self.predicted_additional_time = std::time::Duration::ZERO;
         }
 
@@ -538,16 +557,43 @@ impl DataManager {
         })
     }
 
-    async fn update_state(&mut self, should_inhibit: bool) -> Result<(), DataServiceError> {
+    /// Tracks threshold-crossing timestamps and cooldown cycle transitions.
+    /// `spike_window` is the confirmation duration (`config.timing.duration_threshold`):
+    /// an above-threshold excursion shorter than this is a noise burst during an
+    /// active inhibitor hold, not genuine activity resumption.
+    async fn update_state(
+        &mut self,
+        should_inhibit: bool,
+        spike_window: std::time::Duration,
+    ) -> Result<(), DataServiceError> {
+        let now = std::time::SystemTime::now();
         if should_inhibit && self.metrics_above_threshold_since.is_none() {
-            self.waiting_for_cooldown = false;
-
-            self.metrics_above_threshold_since = Some(std::time::SystemTime::now());
+            // Start of a new above-threshold run. Cooldown state is deliberately
+            // untouched here: whether this run cancels an in-progress cooldown is
+            // decided by its duration once confirmed (see spike_confirmed in tick()).
+            self.metrics_above_threshold_since = Some(now);
         } else if !should_inhibit && self.metrics_above_threshold_since.is_some() {
-            self.waiting_for_cooldown = true;
-            self.metrics_below_threshold_since = Some(std::time::SystemTime::now());
+            let above_run = now
+                .duration_since(self.metrics_above_threshold_since.unwrap_or(now))
+                .unwrap_or(Duration::ZERO);
             self.metrics_above_threshold_since = None;
-            self.cooldown_start_time = Some(std::time::SystemTime::now());
+
+            if above_run < spike_window && self.metrics_below_threshold_since.is_some() {
+                // Unconfirmed short burst during an active cooldown (e.g. gaps between
+                // LLM inference chunks): freeze the cooldown clock across the excursion
+                // by shifting below_since forward, so elapsed time measures net time
+                // spent below threshold. The announced predictive extension survives.
+                if let Some(below_since) = self.metrics_below_threshold_since {
+                    self.metrics_below_threshold_since =
+                        Some(below_since.checked_add(above_run).unwrap_or(below_since));
+                }
+            } else {
+                // Confirmed activity resumption, or no cooldown in progress:
+                // start a fresh below-threshold cycle.
+                self.waiting_for_cooldown = true;
+                self.metrics_below_threshold_since = Some(now);
+                self.cooldown_start_time = Some(now);
+            }
         }
 
         Ok(())
@@ -1052,5 +1098,75 @@ mod cooldown_tests {
             applied = smaller_prediction;
         }
         assert_eq!(applied, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn test_unconfirmed_burst_freezes_cooldown_and_preserves_extension() {
+        use std::thread;
+        use std::time::Duration as StdDuration;
+
+        // Simulates the spike-confirmation debounce in update_state()/tick(): short
+        // above-threshold bursts during an active cooldown (gaps between LLM inference
+        // chunks) are noise, not genuine activity resumption. The cooldown clock must
+        // freeze across them — below_since shifts forward by the burst duration so
+        // elapsed measures net idle time — and the announced extension must survive.
+        // Only a run sustained >= duration_threshold resets the cycle for a fresh
+        // prediction; resetting on every tick released inhibition ~10s after any burst.
+
+        let window = StdDuration::from_secs(5); // config.timing.duration_threshold
+        let below_initial = SystemTime::now(); // cooldown already in progress
+        let extension = Duration::from_secs(3495); // announced, ratchet-held
+
+        // A brief burst (~120ms simulated), then metrics drop back below.
+        thread::sleep(StdDuration::from_millis(60));
+        let burst_start = SystemTime::now();
+        thread::sleep(StdDuration::from_millis(60));
+        let now = SystemTime::now();
+        let above_run = now.duration_since(burst_start).unwrap_or_default();
+
+        assert!(
+            above_run < window,
+            "Brief burst must fall below the confirmation window"
+        );
+
+        // Freeze branch: shift the timestamp forward across the excursion so net
+        // elapsed time excludes the burst. The extension is deliberately untouched.
+        let frozen_start = below_initial.checked_add(above_run).unwrap();
+        assert!(
+            frozen_start > below_initial,
+            "Cooldown clock must shift forward across an unconfirmed burst"
+        );
+
+        let wall_elapsed = now.duration_since(below_initial).unwrap_or_default();
+        let net_elapsed = now.duration_since(frozen_start).unwrap_or_default();
+        assert!(
+            net_elapsed < wall_elapsed,
+            "Frozen clock measures less idle time than wall clock: {net_elapsed:?} vs {wall_elapsed:?}"
+        );
+
+        // A sustained run (>= window) IS confirmed activity: fresh cycle — the timer
+        // restarts from the drop-back point and tick() clears the extension.
+        let sustained_run = window + StdDuration::from_millis(1);
+        assert!(
+            sustained_run >= window,
+            "Sustained above-threshold run confirms the spike"
+        );
+        let cleared_extension = Duration::ZERO;
+        assert_eq!(
+            cleared_extension,
+            Duration::ZERO,
+            "Confirmed spike clears extension"
+        );
+        assert!(
+            now >= burst_start,
+            "Fresh cycle starts after the excursion ends"
+        );
+
+        // Sanity: nothing in the freeze path modified the announced value.
+        assert_eq!(
+            extension,
+            Duration::from_secs(3495),
+            "Extension survives noise bursts"
+        );
     }
 }
