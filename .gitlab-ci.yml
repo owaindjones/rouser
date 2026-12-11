@@ -1,0 +1,270 @@
+# GitLab CI/CD pipeline for rouser.
+# Packaging helper scripts live in .github/scripts/ and are shared unchanged.
+
+stages:
+  - lint
+  - build
+  - package
+  - release
+  - docs
+
+# Pipeline triggers (workflow rules evaluate before any job):
+#   - merge request pipelines, so every MR is gated on lint/test
+#   - version tag pushes (v*), which run the full release pipeline
+#   - plain branch pushes — except branches that already have an open MR,
+#     whose MR pipeline covers them (avoids duplicate runs)
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+variables:
+  # Project-local CARGO_HOME so the registry cache below is reusable across jobs.
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+
+# Shared base for Rust jobs: system libraries needed to link rouser (dbus-sys
+# links libdbus-1 at build time), the rustfmt/clippy components (not bundled in
+# the rust image by default), plus aarch64 cross-compilation setup. The GitHub
+# workflows used docker-in-docker (`cross`); shared GitLab runners have no
+# privileged docker, so aarch64 builds use the native multiarch toolchain:
+# gcc-aarch64-linux-gnu + arm64 dev libraries + an explicit linker/PKG_CONFIG_PATH.
+.rust-job:
+  image: rust:latest
+  cache:
+    key:
+      files:
+        - Cargo.toml
+    paths:
+      - .cargo/
+  before_script: &rust_before_script |
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends libsystemd-dev libdbus-1-dev pkg-config
+    rustup component add rustfmt clippy
+    export PATH="$CARGO_HOME/bin:$PATH"
+    if [ "${ARCH:-}" = "aarch64" ]; then
+      rustup target add aarch64-unknown-linux-gnu
+      dpkg --add-architecture arm64
+      apt-get update -qq && apt-get install -y -qq gcc-aarch64-linux-gnu libdbus-1-dev:arm64 libsystemd-dev:arm64
+      export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+      export PKG_CONFIG_ALLOW_CROSS=1
+      export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig
+    fi
+
+lint-test:
+  extends: .rust-job
+  stage: lint
+  before_script: *rust_before_script
+  script:
+    - cargo fmt --check
+    - cargo clippy --all-targets -- -D warnings
+    - cargo test --all-targets
+    # Compiled fallback keeps this working if the prebuilt asset layout changes.
+    - command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked
+    - cargo audit
+
+# CI backup builds on the default branch (unversioned tarballs, short retention).
+ci-build:
+  extends: .rust-job
+  stage: build
+  parallel:
+    matrix:
+      - ARCH: [x86_64, aarch64]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script: |
+    set -euo pipefail
+    TARGET="${ARCH}-unknown-linux-gnu"
+    cargo build --release --target "$TARGET"
+    chmod +x .github/scripts/packaging.sh
+    .github/scripts/packaging.sh package "target/${TARGET}/release/rouser" "rouser-${ARCH}-linux.tar.gz"
+  artifacts:
+    name: "rouser-${ARCH}-linux-ci"
+    paths:
+      - "rouser-*-linux.tar.gz"
+    expire_in: 1 week
+
+# Versioned release tarballs for both architectures (tag pipelines only).
+release-build:
+  extends: .rust-job
+  stage: build
+  needs: [lint-test]
+  parallel:
+    matrix:
+      - ARCH: [x86_64, aarch64]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  script: |
+    set -euo pipefail
+    VERSION="${CI_COMMIT_TAG#v}"
+    TARGET="${ARCH}-unknown-linux-gnu"
+    cargo build --release --target "$TARGET"
+    chmod +x .github/scripts/packaging.sh
+    .github/scripts/packaging.sh package "target/${TARGET}/release/rouser" "rouser-v${VERSION}-linux-${ARCH}.tar.gz"
+  artifacts:
+    name: "rouser-release-${ARCH}-linux"
+    paths:
+      - "rouser-v*-linux-*.tar.gz"
+    expire_in: 1 month
+
+package-deb:
+  stage: package
+  image: debian:stable
+  needs: [release-build]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  parallel:
+    matrix:
+      - ARCH: x86_64
+        DEB_ARCH: amd64
+      - ARCH: aarch64
+        DEB_ARCH: arm64
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends dpkg-dev fakeroot tar gzip bash coreutils findutils ca-certificates
+  script: |
+    set -euo pipefail
+    VERSION="${CI_COMMIT_TAG#v}"
+    TARBALL="rouser-v${VERSION}-linux-${ARCH}.tar.gz"
+    mkdir -p pkg-build
+    chmod +x .github/scripts/packaging.sh
+    .github/scripts/packaging.sh extract "$TARBALL" pkg-build
+    chmod +x .github/scripts/deb.sh
+    .github/scripts/deb.sh build pkg-build "rouser-${VERSION}-${ARCH}.deb" "${VERSION}" "${DEB_ARCH}"
+  artifacts:
+    name: "rouser-deb-${DEB_ARCH}"
+    paths:
+      - "rouser-*.deb"
+    expire_in: 1 month
+
+package-rpm:
+  stage: package
+  # Digest-pinned per docs/security.md (same pin as the GitHub workflow used).
+  image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+  needs: [release-build]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  parallel:
+    matrix:
+      - ARCH: x86_64
+      - ARCH: aarch64
+  before_script:
+    - dnf install -y rpm-build gcc make tar gzip qemu-user-static
+  script: |
+    set -euo pipefail
+    VERSION="${CI_COMMIT_TAG#v}"
+    TARBALL="rouser-v${VERSION}-linux-${ARCH}.tar.gz"
+    mkdir -p pkg-build
+    chmod +x .github/scripts/packaging.sh
+    .github/scripts/packaging.sh extract "$TARBALL" pkg-build
+    chmod +x .github/scripts/rpm.sh
+    .github/scripts/rpm.sh build pkg-build "${VERSION}" "${ARCH}"
+  artifacts:
+    name: "rouser-rpm-${ARCH}"
+    paths:
+      - "*.rpm"
+    expire_in: 1 month
+
+package-pkgbuild:
+  stage: package
+  image: debian:stable
+  needs: [release-build]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  script: |
+    set -euo pipefail
+    VERSION="${CI_COMMIT_TAG#v}"
+    mkdir -p dist-tarballs/x86_64 dist-tarballs/aarch64
+    cp "rouser-v${VERSION}-linux-x86_64.tar.gz" dist-tarballs/x86_64/
+    cp "rouser-v${VERSION}-linux-aarch64.tar.gz" dist-tarballs/aarch64/
+    chmod +x .github/scripts/pkgbuild.sh
+    .github/scripts/pkgbuild.sh generate PKGBUILD "$VERSION" \
+      --x86_64-tarball "dist-tarballs/x86_64/rouser-v${VERSION}-linux-x86_64.tar.gz" \
+      --aarch64-tarball "dist-tarballs/aarch64/rouser-v${VERSION}-linux-aarch64.tar.gz"
+    tar czf "rouser-pkgbuild-v${VERSION}.tar.gz" PKGBUILD
+  artifacts:
+    name: "rouser-arch-pkgbuild"
+    paths:
+      - "rouser-pkgbuild-v*.tar.gz"
+    expire_in: 1 month
+
+# Release notes via git-cliff (same cliff.toml config as the GitHub workflow).
+release-notes:
+  stage: release
+  image: rust:latest
+  variables:
+    GIT_DEPTH: "0" # full history for git describe / rev-list --tags
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates
+  script: |
+    set -euo pipefail
+    # Install git-cliff: prebuilt binary when available, compiled fallback otherwise.
+    if ! command -v git-cliff >/dev/null 2>&1; then
+      mkdir -p /tmp/gc && \
+        curl -sSfL "https://github.com/git-cliff/cli/releases/latest/download/git-cliff-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/gc.tgz && \
+        tar xzf /tmp/gc.tgz -C /tmp/gc && \
+        install "$(find /tmp/gc -type f -name git-cliff | head -1)" /usr/local/bin/ || \
+        cargo install git-cliff --locked
+    fi
+    # Commit range between the previous tag and HEAD, so notes never accumulate
+    # across releases (same logic as the GitHub workflow).
+    PREV_TAG=$(git describe --tags --abbrev=0 "$(git rev-list --tags --skip=1 --max-count=1)" 2>/dev/null || echo "")
+    if [ -n "$PREV_TAG" ]; then
+      git-cliff --config cliff.toml "${PREV_TAG}..HEAD" > RELEASE_NOTES.md
+    else
+      # First release — no previous tag exists; include all commits.
+      git-cliff --config cliff.toml > RELEASE_NOTES.md
+    fi
+  artifacts:
+    paths:
+      - RELEASE_NOTES.md
+    expire_in: 1 month
+
+# Creates the GitLab release and attaches every built asset. glab authenticates
+# in CI via the job token automatically.
+create-release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  needs:
+    - release-notes
+    - release-build
+    - package-deb
+    - package-rpm
+    - package-pkgbuild
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  script: |
+    set -eu
+    VERSION="${CI_COMMIT_TAG#v}"
+    mkdir -p assets
+    cp rouser-v*.tar.gz assets/ || true
+    cp *.deb assets/ || true
+    cp *.rpm assets/ || true
+    cp rouser-pkgbuild-*.tar.gz assets/ || true
+    ls -la assets/
+    glab release create "$CI_COMMIT_TAG" \
+      --name "v${VERSION}" \
+      --notes "$(cat RELEASE_NOTES.md)"
+    glab release upload "$CI_COMMIT_TAG" assets/*
+
+# MkDocs site published to GitLab Pages from docs/ (root agent/contributor
+# docs copied in, mirroring the GitHub deploy-pages job). Served at
+# https://owaindjones.gitlab.io/rouser/. Refreshed on default-branch pushes and
+# tags so documentation always reflects the latest main.
+pages:
+  stage: docs
+  image: python:3.12
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - cp AGENTS.md docs/AGENTS.md
+    - cp CONTRIBUTING.md docs/CONTRIBUTING.md
+    - pip install --no-cache-dir mkdocs-material
+    - mkdocs build
+    - mv site public
+  artifacts:
+    paths:
+      - public

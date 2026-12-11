@@ -352,6 +352,25 @@ impl HistoryLog {
         }
     }
 
+    /// Create a history log rooted at an explicit directory, skipping the
+    /// privilege/XDG path resolution `HistoryLog::new` performs.
+    ///
+    /// Test-only: unit tests pair this with throwaway temp directories so they
+    /// never read or write real state files — critical when the test process
+    /// runs as root (e.g. on CI runners), where production paths are writable
+    /// and would be shared across parallel tests otherwise.
+    #[cfg(test)]
+    pub(crate) fn with_base_path(base_path: PathBuf) -> Self {
+        let _ = ensure_history_dir(&base_path);
+
+        HistoryLog {
+            base_path,
+            entries_today: Vec::new(),
+            pending_summary: None,
+            last_prune_date: None,
+        }
+    }
+
     /// Append an entry to the log with optional summary for logging on flush. Buffers until flush or date change.
     pub fn append_with_summary(&mut self, entry: HistoryEntry, summary: Option<String>) {
         if let Some(s) = summary {

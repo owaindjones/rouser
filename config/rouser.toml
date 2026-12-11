@@ -2,7 +2,7 @@
 # This is shipped with the repository package distribution. For system-wide overrides,
 # place your config at `/etc/rouser/config.toml`. For per-user overrides, use
 # `~/.config/rouser/config.toml`.
-# See https://github.com/owaindjones/rouser for documentation on all configuration options.
+# See https://gitlab.com/owaindjones/rouser for documentation on all configuration options.
 
 update_interval = "1s"
 log_level = "info"

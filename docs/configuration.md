@@ -31,7 +31,7 @@ The following is the default configuration shipped with `rouser` (from `config/r
 
 ```toml
 # rouser default configuration — copy this file and adjust as needed.
-# See https://github.com/owaindjones/rouser for documentation on all configuration options.
+# See https://gitlab.com/owaindjones/rouser for documentation on all configuration options.
 
 update_interval = "1s"
 log_level = "info"

@@ -239,7 +239,47 @@ impl PredictionModel {
             PathBuf::from(state_home).join("rouser/ml_checkpoints")
         };
 
-        let mut ml_predictor = MlPredictor::new(checkpoint_dir.clone());
+        Self::assemble(
+            history,
+            checkpoint_dir,
+            update_interval_ns,
+            max_extension_time,
+        )
+    }
+
+    /// Create a prediction model backed by explicit storage locations.
+    ///
+    /// Test-only: unit tests pass throwaway temp directories so they never read
+    /// or write real state files. Without this injection, tests running as root
+    /// (e.g. on CI runners, where `/var/lib/rouser` is writable) would share the
+    /// production history and checkpoint paths across parallel test threads and
+    /// contaminate each other's data points.
+    #[cfg(test)]
+    pub(crate) fn new_with_storage(
+        history_base: PathBuf,
+        checkpoint_dir: PathBuf,
+        update_interval_ns: u64,
+        max_extension_time: std::time::Duration,
+    ) -> Self {
+        let history = HistoryLog::with_base_path(history_base);
+
+        Self::assemble(
+            history,
+            checkpoint_dir,
+            update_interval_ns,
+            max_extension_time,
+        )
+    }
+
+    /// Shared construction logic for `PredictionModel::new` and the test-only
+    /// storage-injecting constructor above.
+    fn assemble(
+        history: HistoryLog,
+        checkpoint_dir: PathBuf,
+        update_interval_ns: u64,
+        max_extension_time: std::time::Duration,
+    ) -> Self {
+        let mut ml_predictor = MlPredictor::new(checkpoint_dir);
 
         // Load normalization stats from previous training if available.
         let _ = ml_predictor.load();
@@ -544,18 +584,43 @@ impl Drop for PredictionModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
-    fn make_test_model() -> PredictionModel {
-        let mut model =
-            PredictionModel::new(true, 30_000_000_000u64, std::time::Duration::from_secs(60));
+    /// Construct a prediction model backed by throwaway state directories so
+    /// tests are hermetic regardless of the user or environment running them.
+    /// Tests execute as root on CI runners, where the production paths
+    /// (`/var/lib/rouser`) are writable and would otherwise be shared — and
+    /// cross-contaminated — across parallel test threads.
+    ///
+    /// The returned `TempDir`s delete their directories on drop, so every call
+    /// site must hold them for the duration of the test (bound as
+    /// `_history_dir` / `_checkpoint_dir`).
+    fn make_isolated_model() -> (PredictionModel, TempDir, TempDir) {
+        let history_dir = TempDir::new().expect("tempdir for isolated test history");
+        let checkpoint_dir = TempDir::new().expect("tempdir for isolated test checkpoints");
+
+        // Mirrors the values every model-level test has always used: a 30s
+        // update interval and a 60s maximum extension.
+        let model = PredictionModel::new_with_storage(
+            history_dir.path().to_path_buf(),
+            checkpoint_dir.path().to_path_buf(),
+            30_000_000_000u64,
+            std::time::Duration::from_secs(60),
+        );
+
+        (model, history_dir, checkpoint_dir)
+    }
+
+    fn make_test_model() -> (PredictionModel, TempDir, TempDir) {
+        let (mut model, history_dir, checkpoint_dir) = make_isolated_model();
         // Flush every tick so tests don't need to wait for intervals.
         model.set_prediction_update_interval(std::time::Duration::from_secs(1));
-        model
+        (model, history_dir, checkpoint_dir)
     }
 
     #[test]
     fn test_prediction_model_initialization() {
-        let mut model = make_test_model();
+        let (mut model, _history_dir, _checkpoint_dir) = make_test_model();
         assert_eq!(model.data_points, 0); // No data yet.
         assert!(!model.has_sufficient_data(10));
         // Flush one snapshot to verify count increments.
@@ -565,15 +630,14 @@ mod tests {
 
     #[test]
     fn test_predict_cooldown_no_data_returns_zero() {
-        let mut model =
-            PredictionModel::new(true, 30_000_000_000u64, std::time::Duration::from_secs(60));
+        let (mut model, _history_dir, _checkpoint_dir) = make_isolated_model();
         let prediction = model.predict_cooldown(0.0, 0.0, &[], 0.0, 0.0);
         assert!(!prediction.additional_time.gt(&std::time::Duration::ZERO));
     }
 
     #[test]
     fn test_record_and_count_entries() {
-        let mut model = make_test_model();
+        let (mut model, _history_dir, _checkpoint_dir) = make_test_model();
 
         for i in 0..5 {
             model.record(
@@ -591,8 +655,7 @@ mod tests {
 
     #[test]
     fn test_predict_cooldown_with_insufficient_data() {
-        let mut model =
-            PredictionModel::new(true, 30_000_000_000u64, std::time::Duration::from_secs(60));
+        let (mut model, _history_dir, _checkpoint_dir) = make_isolated_model();
         let prediction = model.predict_cooldown(0.0, 0.0, &[], 0.0, 0.0);
         // Should return zero additional time and low confidence with no data.
         assert_eq!(prediction.additional_time, std::time::Duration::ZERO);
@@ -602,8 +665,7 @@ mod tests {
     /// Test that multi-tick accumulation produces correct arithmetic means across flush boundaries.
     #[test]
     fn test_multi_tick_averaging_correctness() {
-        let mut model =
-            PredictionModel::new(true, 30_000_000_000u64, std::time::Duration::from_secs(60));
+        let (mut model, _history_dir, _checkpoint_dir) = make_isolated_model();
         // Flush every 5 ticks to verify partial accumulation doesn't produce snapshots.
         model.set_prediction_update_interval(std::time::Duration::from_secs(5));
 
@@ -630,8 +692,7 @@ mod tests {
         assert!(model.record(90.0, 45.0, vec![90.0], 35.0, 1.0, true));
         assert_eq!(model.data_points(), 2);
 
-        let mut model2 =
-            PredictionModel::new(true, 30_000_000_000u64, std::time::Duration::from_secs(60));
+        let (mut model2, _history_dir2, _checkpoint_dir2) = make_isolated_model();
         // Flush every 3 ticks to verify exact-value averaging (all identical inputs → average equals input).
         model2.set_prediction_update_interval(std::time::Duration::from_secs(3));
 
@@ -654,8 +715,7 @@ mod tests {
     /// Test that predict_cooldown returns zero with insufficient data (< 10 points).
     #[test]
     fn test_predict_cooldown_insufficient_data() {
-        let mut model =
-            PredictionModel::new(true, 30_000_000_000u64, std::time::Duration::from_secs(60));
+        let (mut model, _history_dir, _checkpoint_dir) = make_isolated_model();
         let prediction = model.predict_cooldown(0.0, 0.0, &[], 0.0, 0.0);
         assert_eq!(prediction.additional_time, std::time::Duration::ZERO);
         assert_eq!(prediction.confidence, 0.0);
@@ -664,7 +724,7 @@ mod tests {
     /// Test that predict_cooldown returns zero when score is below threshold (no inhibited data).
     #[test]
     fn test_predict_cooldown_no_inhibited_data() {
-        let mut model = make_test_model();
+        let (mut model, _history_dir, _checkpoint_dir) = make_test_model();
 
         // Record 15 entries with stable low metrics — should produce low anomaly score.
         for i in 0..15 {
@@ -686,7 +746,7 @@ mod tests {
     /// Test that predict_cooldown returns non-zero when there is sufficient inhibited data at current time key.
     #[test]
     fn test_predict_cooldown_with_inhibited_data() {
-        let mut model = make_test_model();
+        let (mut model, _history_dir, _checkpoint_dir) = make_test_model();
 
         // Record 15 entries with ~70% inhibition rate to ensure score > 0.3 threshold.
         for i in 0..15 {
@@ -702,7 +762,7 @@ mod tests {
     /// Verify the production flush path works correctly.
     #[test]
     fn test_production_flush_works() {
-        let mut model = make_test_model();
+        let (mut model, _history_dir, _checkpoint_dir) = make_test_model();
 
         // Record 3 entries with increasing CPU values — each triggers a flush since interval=1.
         for i in 0..3 {
@@ -723,8 +783,7 @@ mod tests {
     /// Regression test: verify prediction scoring consumes trend signal from delta features.
     #[test]
     fn test_prediction_consumes_delta_trend_signal() {
-        let mut model =
-            PredictionModel::new(false, 30_000_000_000u64, std::time::Duration::from_secs(60));
+        let (mut model, _history_dir, _checkpoint_dir) = make_isolated_model();
         model.set_prediction_update_interval(std::time::Duration::from_secs(1));
 
         // Record enough entries to pass the 10-point threshold and populate delta features.
