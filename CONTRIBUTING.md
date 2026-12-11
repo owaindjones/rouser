@@ -183,12 +183,12 @@ Each physical device should be reported individually. Aggregation across devices
 - `driver_name: String` — kernel driver name (e.g., `"nvidia"`, `"amdgpu"`, `"i915"`, `"xe"`, `"unknown"`)
 - `usage: f64` — utilization percentage (0.0–100.0)
 
-**NVIDIA NVML approach:** NVIDIA GPU monitoring uses the NVML library (`libnvidia-ml.so`) loaded dynamically at runtime via the `nvml-wrapper` Rust crate. The same API is used by `nvidia-smi`, nvtop, and other NVIDIA tools. Device enumeration uses `device_by_index()`, matching to sysfs cards via PCI bus ID comparison between NVML's `pci_info.bus_id` and `/sys/class/drm/cardN/device/uevent` (`PCI_SLOT_NAME`). This eliminates subprocess spawning overhead entirely.
+**NVIDIA NVML approach:** NVIDIA GPU monitoring uses the NVML library (`libnvidia-ml.so`) loaded dynamically at runtime via the `nvml-wrapper` Rust crate. The same API is used by `nvidia-smi`, nvtop, and other NVIDIA tools. Device enumeration uses `device_by_index()`, matching to sysfs cards via PCI bus ID comparison between NVML's `pci_info.bus_id` and `/sys/class/drm/cardN/device/uevent` (`PCI_SLOT_NAME`). Both strings are parsed into numeric `(domain, bus, device, function)` tuples before comparison so hex case (NVML uppercase vs sysfs lowercase) and domain width differences never prevent matching. This eliminates subprocess spawning overhead entirely.
 
 ### Lessons Learned (for developers working on metrics collection)
 
 - **NVML library loading is dynamic** — handle initialization failures gracefully. On systems without NVIDIA drivers, `Nvml::init()` returns an error rather than panicking.
-- **PCI bus ID format mismatch between NVML and sysfs** — NVML reports 8-digit domain (`"00000000:09:00.0"`), sysfs uses 4-digit (`"0000:09:00.0"`). Match by substring check, not exact equality.
+- **PCI bus ID format mismatch between NVML and sysfs** — NVML reports uppercase hex with an 8-digit domain (`"00000000:0C:00.0"`), sysfs uses lowercase with a 4-digit domain (`"0000:0c:00.0"`). Parse both into numeric `(domain, bus, device, function)` tuples before comparing — case-sensitive equality or substring checks silently fail for any GPU whose hex digits include letters.
 - **Driver detection must cover all vendors**, including proprietary drivers like `"nvidia"` and `"nouveau"`. Unrecognized drivers fall through to `"unknown"` which breaks skip logic.
 - **Run with `RUST_LOG=debug` on real hardware** for manual QA before considering changes complete — unit tests cannot verify GPU detection or NVML interaction.
 - **Fail-fast with diagnostics**: When an external binary returns zero results while hardware exists in sysfs, log a `warn!` message rather than silently returning empty data.

@@ -133,7 +133,7 @@ ldconfig -p | grep libnvidia-ml
 
 **Implementation**:
 - Dynamically loads `libnvidia-ml.so` at runtime (graceful fallback if unavailable)
-- Enumerates GPUs by index, matches to sysfs cards via PCI bus ID
+- Enumerates GPUs by index, matches to sysfs cards via PCI bus ID (both sides parsed into numeric `domain:bus:device.function` tuples so hex case and domain-width differences between NVML and sysfs never prevent matching)
 - Uses `nvmlDeviceGetUtilizationRates()` for per-GPU compute utilization
 - Falls back to 0% if NVML is unavailable or GPU not supported
 

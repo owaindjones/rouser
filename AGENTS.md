@@ -155,7 +155,7 @@ Each physical device should be reported individually. Aggregation across devices
 - `driver_name: String` — kernel driver name (e.g., `"nvidia"`, `"amdgpu"`, `"i915"`, `"xe"`, `"unknown"`)
 - `usage: f64` — utilization percentage (0.0–100.0)
 
-**NVIDIA NVML approach:** NVIDIA GPU monitoring uses the NVML library (`libnvidia-ml.so`) loaded dynamically at runtime via the `nvml-wrapper` Rust crate. The same API is used by `nvidia-smi`, nvtop, and other NVIDIA tools. Device enumeration uses `device_by_index()`, matching to sysfs cards via PCI bus ID comparison between NVML's `pci_info.bus_id` and `/sys/class/drm/cardN/device/uevent` (`PCI_SLOT_NAME`). This eliminates subprocess spawning overhead entirely.
+**NVIDIA NVML approach:** NVIDIA GPU monitoring uses the NVML library (`libnvidia-ml.so`) loaded dynamically at runtime via the `nvml-wrapper` Rust crate. The same API is used by `nvidia-smi`, nvtop, and other NVIDIA tools. Device enumeration uses `device_by_index()`, matching to sysfs cards via PCI bus ID comparison between NVML's `pci_info.bus_id` and `/sys/class/drm/cardN/device/uevent` (`PCI_SLOT_NAME`). Both strings are parsed into numeric `(domain, bus, device, function)` tuples before comparison so hex case (NVML uppercase vs sysfs lowercase) and domain width differences never prevent matching. This eliminates subprocess spawning overhead entirely.
 
 ## Code Structure Conventions
 
@@ -201,7 +201,7 @@ The `nvml-wrapper` crate dynamically loads `libnvidia-ml.so` at runtime. On syst
 
 ### PCI Bus ID Format Mismatch Between NVML and Sysfs
 
-NVML reports bus IDs in 8-digit domain format (`"00000000:09:00.0"`) while sysfs uevent files use 4-digit domain format (`"0000:09:00.0"`). When matching NVML devices to sysfs cards, always check if the shorter sysfs PCI slot is a substring of the NVML bus ID rather than requiring exact string equality.
+NVML formats bus IDs with **uppercase** hex digits and an 8-digit domain (`"00000000:0C:00.0"` — see `NVML_DEVICE_PCI_BUS_ID_FMT` in NVIDIA's `nvml.h`), while sysfs uevent files use lowercase hex with a 4-digit domain (`PCI_SLOT_NAME=0000:0c:00.0`). Neither exact string equality nor case-sensitive substring containment works here: a GPU on any bus/device/function whose hex digits include letters (e.g. `0x0c`) silently fails to match, gets reported as 0% utilization forever, and skews sleep-inhibition decisions during real workloads. Always parse both sides into numeric `(domain, bus, device, function)` tuples (`GpuCollector::parse_pci_bus_id` in `src/metrics/gpu.rs`) before comparing — this is immune to hex case and domain zero-padding differences.
 
 ### Driver Detection Must Cover All Vendors
 
