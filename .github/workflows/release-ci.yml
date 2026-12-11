@@ -261,7 +261,7 @@ jobs:
           - arch: aarch64
             rpm_arch: aarch64
     runs-on: ubuntu-latest
-    container: fedora:latest
+    container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # Fedora 45 stable (2026-12-11) — digest-pinned per zizmor unpinned-images audit; see docs/security.md
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

@@ -191,6 +191,7 @@ Every PR to main runs [zizmor](https://woodruffw.github.io/zizmor/) — a GitHub
 - **dangerous-triggers**: Workflows triggered by untrusted events (PR forks, issue labels) without safeguards
 - **cache-poisoning**: Malicious artifacts injected via cache keys derived from user input
 - **unpinned-uses**: Actions referenced by mutable tags (e.g., `@v4`) instead of immutable SHAs
+- **unpinned-images**: Container images referenced by floating tags (e.g., `fedora:latest`) instead of digests
 - **template-injection**: User-controlled data interpolated into workflow steps
 - **excessive-permissions**: Jobs with more permissions than required
 
@@ -232,6 +233,16 @@ curl -sf "https://api.github.com/repos/OWNER/REPO/git/ref/tags/TAG" \
 ```
 
 Document any new pinning in this table and add a comment on the `uses:` line matching the format above.
+
+**Container images** are pinned by immutable digest, not just tag — zizmor's `unpinned-images` audit fails CI on floating references like `fedora:latest`. The `package-rpm-build` job currently uses `fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c` (Fedora 45 stable as of 2026-12-11). Renovate does not manage container digests in workflows, so when a new Fedora stable ships, resolve the manifest-list digest and update both the workflow comment and this note:
+
+```bash
+# Resolve the multi-arch manifest-list digest for a given Fedora tag
+TOKEN=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/fedora:pull" | jq -r .token)
+curl -sI -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+  "https://registry-1.docker.io/v2/library/fedora/manifests/<N>" | grep -i docker-content-digest
+```
 
 ### Automated Dependency Updates
 

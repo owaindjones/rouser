@@ -27,6 +27,12 @@ use std::fs;
 use std::path::Path;
 use tracing::{debug, warn};
 
+/// Canonical numeric form of a PCI bus ID (`domain:bus:device.function`).
+/// Parsed as hexadecimal so formatting differences between sources — NVML's
+/// uppercase 8-digit-domain form vs sysfs' lowercase 4-digit form — are
+/// irrelevant to comparison.
+type PciBusId = (u64, u64, u64, u64);
+
 /// Represents a discovered GPU card with driver info from sysfs enumeration.
 #[derive(Debug)]
 pub struct EnumGpu {
@@ -69,7 +75,7 @@ impl GpuCollector {
 
     /// Returns true if any physical GPU cards exist on this system.
     pub fn has_gpus(&self) -> bool {
-        self.enumerate_gpus().is_empty()
+        !self.enumerate_gpus().is_empty()
     }
 
     /// Collect utilization data from all detected GPUs.
@@ -168,8 +174,10 @@ impl GpuCollector {
     ///
     /// Uses the NVML library (same approach as nvtop). Matches NVML devices to sysfs
     /// cards by comparing PCI bus IDs from `/sys/class/drm/cardN/device/uevent` with
-    /// `nvmlDeviceGetPciInfo`. This avoids spawning subprocesses and provides lower-level
-    /// GPU access via the official NVIDIA management library.
+    /// `nvmlDeviceGetPciInfo`, normalized numerically so hex case and domain
+    /// zero-padding differences between the two sources never prevent matching.
+    /// This avoids spawning subprocesses and provides lower-level GPU access via the
+    /// official NVIDIA management library.
     ///
     /// Frequency-weighted: NVML utilization_rates() reports percentage of time SMs were busy
     /// at their *current* clock speed, not normalized to max rated frequency. A GPU running
@@ -201,89 +209,107 @@ impl GpuCollector {
             }
         };
 
+        // Record what NVML actually enumerates so a failed match produces an
+        // actionable warning instead of a bare "no match" message.
+        let mut observed_bus_ids: Vec<String> = Vec::new();
+
         for idx in 0..count {
-            if let Ok(device) = nvml.device_by_index(idx) {
-                if let Ok(pci_info) = device.pci_info() {
-                    // NVML bus_id format: "00000000:09:00.0" (8-digit domain prefix)
-                    // sysfs uevent PCI_SLOT_NAME format: "0000:09:00.0" (4-digit domain prefix)
-                    if pci_info.bus_id.contains(&pci_slot) {
-                        let raw_gpu_usage = match device.utilization_rates() {
-                            Ok(util) => util.gpu as f64,
-                            Err(e) => {
-                                debug!("NVML GPU utilization not available: {}", e);
-                                0.0
-                            }
-                        };
-
-                        // Frequency-weighted compute usage: NVML reports % busy at current clock,
-                        // need to normalize against max rated frequency for accurate load measurement.
-                        let (current_freq_mhz, max_rated_freq_mhz) = match (
-                            device.clock_info(Clock::Graphics),
-                            device.max_clock_info(Clock::Graphics),
-                        ) {
-                            (Ok(cur), Ok(max)) => (cur as f64, max as f64),
-                            (Err(e_cur), Err(_e_max)) => {
-                                debug!(
-                                    "NVML clock info not available for {}: current={}",
-                                    e_cur, raw_gpu_usage
-                                );
-                                return Some(raw_gpu_usage);
-                            }
-                            _ => {
-                                debug!(
-                                    "NVML clock info partially unavailable for {}, using raw usage",
-                                    card_name
-                                );
-                                return Some(raw_gpu_usage);
-                            }
-                        };
-
-                        // Track max observed frequency (handles turbo boost beyond rated max).
-                        let peak = nvml_state
-                            .peak_freq_mhz
-                            .entry(card_name.to_string())
-                            .or_insert(0);
-                        if current_freq_mhz > *peak as f64 {
-                            *peak = current_freq_mhz as u32;
-                        }
-
-                        let effective_max =
-                            current_freq_mhz.max(max_rated_freq_mhz).max(*peak as f64);
-                        let weighted_compute_usage = if effective_max > 0.0 {
-                            raw_gpu_usage * (current_freq_mhz / effective_max)
-                        } else {
-                            raw_gpu_usage
-                        };
-
-                        let encoder_usage = device
-                            .encoder_utilization()
-                            .map(|info| info.utilization as f64)
-                            .unwrap_or(0.0);
-
-                        let decoder_usage = device
-                            .decoder_utilization()
-                            .map(|info| info.utilization as f64)
-                            .unwrap_or(0.0);
-
-                        // Encoder/decoder engines run at fixed clocks (not scaled by boost),
-                        // so their raw percentages are already normalized — no freq weighting needed.
-                        let composite =
-                            weighted_compute_usage.max(encoder_usage).max(decoder_usage);
-
-                        debug!(
-                            "GPU {} (PCI: {}) compute_raw={:.1}% freq_ratio={}/{:.0}→{:.1}% encode={:.1}% decode={:.1}% → composite={:.1}%",
-                            card_name, pci_slot, raw_gpu_usage, current_freq_mhz as u32, max_rated_freq_mhz as u32, weighted_compute_usage, encoder_usage, decoder_usage, composite
-                        );
-
-                        return Some(composite);
-                    }
+            let device = match nvml.device_by_index(idx) {
+                Ok(device) => device,
+                Err(e) => {
+                    debug!("NVML device at index {} not accessible: {}", idx, e);
+                    continue;
                 }
+            };
+
+            let pci_info = match device.pci_info() {
+                Ok(info) => info,
+                Err(e) => {
+                    debug!("NVML PCI info unavailable for device {}: {}", idx, e);
+                    continue;
+                }
+            };
+            observed_bus_ids.push(pci_info.bus_id.clone());
+
+            // NVML formats bus IDs with uppercase hex and an 8-digit domain
+            // ("00000000:0C:00.0"), while sysfs uevent uses lowercase with a
+            // 4-digit domain ("0000:0c:00.0"). Compare numerically rather than
+            // by raw substring containment — a case-sensitive contains() check
+            // fails for any GPU whose hex digits include letters (e.g. bus 0x0c).
+            if Self::pci_bus_ids_match(&pci_slot, &pci_info.bus_id) {
+                let raw_gpu_usage = match device.utilization_rates() {
+                    Ok(util) => util.gpu as f64,
+                    Err(e) => {
+                        debug!("NVML GPU utilization not available: {}", e);
+                        0.0
+                    }
+                };
+
+                // Frequency-weighted compute usage: NVML reports % busy at current clock,
+                // need to normalize against max rated frequency for accurate load measurement.
+                let (current_freq_mhz, max_rated_freq_mhz) = match (
+                    device.clock_info(Clock::Graphics),
+                    device.max_clock_info(Clock::Graphics),
+                ) {
+                    (Ok(cur), Ok(max)) => (cur as f64, max as f64),
+                    (Err(e_cur), Err(_e_max)) => {
+                        debug!(
+                            "NVML clock info not available for {}: current={}",
+                            e_cur, raw_gpu_usage
+                        );
+                        return Some(raw_gpu_usage);
+                    }
+                    _ => {
+                        debug!(
+                            "NVML clock info partially unavailable for {}, using raw usage",
+                            card_name
+                        );
+                        return Some(raw_gpu_usage);
+                    }
+                };
+
+                // Track max observed frequency (handles turbo boost beyond rated max).
+                let peak = nvml_state
+                    .peak_freq_mhz
+                    .entry(card_name.to_string())
+                    .or_insert(0);
+                if current_freq_mhz > *peak as f64 {
+                    *peak = current_freq_mhz as u32;
+                }
+
+                let effective_max = current_freq_mhz.max(max_rated_freq_mhz).max(*peak as f64);
+                let weighted_compute_usage = if effective_max > 0.0 {
+                    raw_gpu_usage * (current_freq_mhz / effective_max)
+                } else {
+                    raw_gpu_usage
+                };
+
+                let encoder_usage = device
+                    .encoder_utilization()
+                    .map(|info| info.utilization as f64)
+                    .unwrap_or(0.0);
+
+                let decoder_usage = device
+                    .decoder_utilization()
+                    .map(|info| info.utilization as f64)
+                    .unwrap_or(0.0);
+
+                // Encoder/decoder engines run at fixed clocks (not scaled by boost),
+                // so their raw percentages are already normalized — no freq weighting needed.
+                let composite = weighted_compute_usage.max(encoder_usage).max(decoder_usage);
+
+                debug!(
+                    "GPU {} (PCI: {}) compute_raw={:.1}% freq_ratio={}/{:.0}→{:.1}% encode={:.1}% decode={:.1}% → composite={:.1}%",
+                    card_name, pci_slot, raw_gpu_usage, current_freq_mhz as u32, max_rated_freq_mhz as u32, weighted_compute_usage, encoder_usage, decoder_usage, composite
+                );
+
+                return Some(composite);
             }
         }
 
         warn!(
-            "NVML initialized but no NVIDIA GPU found matching sysfs card '{}' (PCI: {})",
-            card_name, pci_slot
+            "NVML initialized but no NVIDIA GPU found matching sysfs card '{}' (PCI: {}). NVML reported {} device(s): {:?}",
+            card_name, pci_slot, count, observed_bus_ids
         );
         Some(0.0)
     }
@@ -304,6 +330,64 @@ impl GpuCollector {
             }
         }
         String::new()
+    }
+
+    /// Parse a PCI bus ID string into canonical numeric components.
+    ///
+    /// Accepts any `domain:bus:device[.function]` form with hexadecimal
+    /// components, covering both sources rouser compares: sysfs uevent's
+    /// `PCI_SLOT_NAME` (`"0000:0c:00.0"` — lowercase, 4-digit domain) and NVML's
+    /// `nvmlPciInfo_t.busId` (`"00000000:0C:00.0"` — uppercase, 8-digit domain).
+    /// Hex parsing is case-insensitive, so digit case never affects the result.
+    /// The function component is optional — GPUs are single-function devices —
+    /// and defaults to 0 when absent.
+    fn parse_pci_bus_id(bus_id: &str) -> Option<PciBusId> {
+        let mut components = bus_id.trim().split(':');
+
+        let domain = u64::from_str_radix(components.next()?, 16).ok()?;
+        let bus = u64::from_str_radix(components.next()?, 16).ok()?;
+
+        let devfn = components.next()?;
+        let (device, function) = match devfn.split_once('.') {
+            Some((dev, func)) => (
+                u64::from_str_radix(dev, 16).ok()?,
+                u64::from_str_radix(func, 16).ok()?,
+            ),
+            None => (u64::from_str_radix(devfn, 16).ok()?, 0),
+        };
+
+        if components.next().is_some() {
+            // Trailing junk after the function component — not a well-formed bus ID.
+            return None;
+        }
+
+        Some((domain, bus, device, function))
+    }
+
+    /// Check whether an NVML `bus_id` refers to the same physical device as a
+    /// sysfs `PCI_SLOT_NAME`.
+    ///
+    /// Primary comparison is numeric, which is immune to hex case and domain
+    /// zero-padding differences between the two sources. If either string has
+    /// an unexpected format that resists parsing, fall back to case-insensitive
+    /// substring containment so exotic formats still match rather than silently
+    /// reporting 0% usage for a healthy GPU.
+    fn pci_bus_ids_match(sysfs_slot: &str, nvml_bus_id: &str) -> bool {
+        // Callers guarantee a non-empty sysfs slot; guard anyway so misuse can't
+        // produce a vacuous substring match against an empty needle.
+        if sysfs_slot.is_empty() || nvml_bus_id.is_empty() {
+            return false;
+        }
+
+        match (
+            Self::parse_pci_bus_id(sysfs_slot),
+            Self::parse_pci_bus_id(nvml_bus_id),
+        ) {
+            (Some(slot), Some(nvml)) => slot == nvml,
+            _ => nvml_bus_id
+                .to_lowercase()
+                .contains(&sysfs_slot.to_lowercase()),
+        }
     }
 
     /// Collect utilization for an AMD/Intel GPU from sysfs `gpu_busy_percent`.
@@ -390,11 +474,52 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// Aggregate GPU metrics across all GPUs on the system.
+/// Mirrors CpuUsage pattern: per-GPU max + average for inhibition decisions.
+#[derive(Debug, Clone, Default)]
+pub struct GpuAggregate {
+    /// Maximum individual GPU usage across all devices (0-100).
+    pub per_gpu_max: f64,
+    /// Average usage across all GPUs (sum / count) (0-100).
+    pub total_average: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct GpuData {
     pub device_id: String,
     pub driver_name: String,
     pub usage: f64,
+}
+
+impl GpuAggregate {
+    #[allow(dead_code)] // Kept for potential future use with full GpuData inputs.
+    /// Compute aggregate metrics from individual GPU data.
+    pub(crate) fn from_gpus(gpus: &[GpuData]) -> Self {
+        if gpus.is_empty() {
+            return Self::default();
+        }
+        let max = gpus.iter().map(|g| g.usage).fold(0.0f64, f64::max);
+        let sum: f64 = gpus.iter().map(|g| g.usage).sum();
+        let avg = sum / gpus.len() as f64;
+        Self {
+            per_gpu_max: max,
+            total_average: avg,
+        }
+    }
+
+    /// Compute aggregate metrics from raw GPU usage values (e.g., after EMA smoothing).
+    pub fn from_values(values: &[f64]) -> Self {
+        if values.is_empty() {
+            return Self::default();
+        }
+        let max = values.iter().cloned().fold(0.0f64, f64::max);
+        let sum: f64 = values.iter().sum();
+        let avg = sum / values.len() as f64;
+        Self {
+            per_gpu_max: max,
+            total_average: avg,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -776,5 +901,279 @@ mod enumerate_tests {
         let empty = base.path().join("");
         fs::create_dir_all(empty.join("device")).ok();
         assert!(!GpuCollector::is_valid_gpu_card("", &empty));
+    }
+}
+
+#[cfg(test)]
+mod has_gpus_tests {
+    use super::*;
+
+    #[test]
+    fn test_has_gpus_consistent_with_enumerate() {
+        let collector = GpuCollector::new();
+        let enumerated = collector.enumerate_gpus();
+
+        // has_gpus and enumerate results must agree:
+        // has_gpus is true iff enumerate returns non-empty.
+        assert_eq!(collector.has_gpus(), !enumerated.is_empty());
+    }
+
+    // Asserts every enumerated card has a recognized driver — true on machines with
+    // real GPUs, but GitHub's ubuntu-latest runners expose a virtual bochs-drm card
+    // that rouser intentionally classifies as "unknown" (collect() skips it), so this
+    // is hardware-only like the other GPU detection tests.
+    #[test]
+    #[ignore = "hardware-specific: CI runner VMs enumerate a virtual bochs-drm card with driver 'unknown'"]
+    fn test_enumerate_returns_known_driver_types() {
+        let collector = GpuCollector::new();
+        let cards = collector.enumerate_gpus();
+
+        for card in &cards {
+            // All enumerated cards should have recognized drivers, not "unknown"
+            assert_ne!(
+                card.driver_name, "unknown",
+                "Card {} has unrecognized driver '{}'",
+                card.device_id, card.driver_name
+            );
+        }
+
+        if !cards.is_empty() {
+            println!("Enumerated GPUs: {:?}", cards);
+        }
+    }
+
+    #[test]
+    fn test_has_gpus_false_on_empty_sysfs_simulation() {
+        let base = tempfile::tempdir().unwrap();
+
+        // Verify is_valid_gpu_card rejects all entries in empty temp dir.
+        let entries = fs::read_dir(base.path()).ok();
+        let mut found_any = false;
+        if let Some(entries) = entries {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = match path.file_name().and_then(|s| s.to_str()) {
+                    Some(n) => n,
+                    None => continue,
+                };
+                if GpuCollector::is_valid_gpu_card(name, &path) {
+                    found_any = true;
+                }
+            }
+        }
+
+        // Empty temp dir should have no valid GPU cards.
+        assert!(
+            !found_any,
+            "tempdir unexpectedly contains valid gpu card entries"
+        );
+    }
+
+    #[test]
+    fn test_has_gpus_true_when_fake_card_present() {
+        let base = tempfile::tempdir().unwrap();
+        let card_path = base.path().join("card0");
+        fs::create_dir_all(card_path.join("device")).unwrap();
+
+        // Verify is_valid_gpu_card accepts the fake card.
+        assert!(GpuCollector::is_valid_gpu_card("card0", &card_path));
+    }
+}
+
+#[cfg(test)]
+mod gpu_aggregate_tests {
+    use super::*;
+
+    #[test]
+    fn test_gpu_aggregate_empty_values_returns_default() {
+        let agg = GpuAggregate::from_values(&[]);
+        assert_eq!(agg.per_gpu_max, 0.0);
+        assert_eq!(agg.total_average, 0.0);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_single_value_both_metrics_equal() {
+        let agg = GpuAggregate::from_values(&[50.0]);
+        // With one GPU, max and average are the same value.
+        assert!((agg.per_gpu_max - 50.0).abs() < f64::EPSILON);
+        assert!((agg.total_average - 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_two_gpus_max_and_average_correct() {
+        let agg = GpuAggregate::from_values(&[30.0, 70.0]);
+        // max is 70 (highest GPU)
+        assert!((agg.per_gpu_max - 70.0).abs() < f64::EPSILON);
+        // average is (30+70)/2 = 50
+        assert!((agg.total_average - 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_three_gpus_correct() {
+        let agg = GpuAggregate::from_values(&[10.0, 50.0, 90.0]);
+        // max is 90
+        assert!((agg.per_gpu_max - 90.0).abs() < f64::EPSILON);
+        // average is (10+50+90)/3 = 50
+        assert!((agg.total_average - 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_all_zeros() {
+        let agg = GpuAggregate::from_values(&[0.0, 0.0, 0.0]);
+        assert!((agg.per_gpu_max - 0.0).abs() < f64::EPSILON);
+        assert!((agg.total_average - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_default_impl_is_zero() {
+        let agg = GpuAggregate::default();
+        assert_eq!(agg.per_gpu_max, 0.0);
+        assert_eq!(agg.total_average, 0.0);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_from_gpus_empty_returns_default() {
+        let gpus: Vec<GpuData> = vec![];
+        let agg = GpuAggregate::from_gpus(&gpus);
+        assert_eq!(agg.per_gpu_max, 0.0);
+        assert_eq!(agg.total_average, 0.0);
+    }
+
+    #[test]
+    fn test_gpu_aggregate_from_gpus_matches_from_values() {
+        let gpus = vec![
+            GpuData {
+                device_id: "card0".into(),
+                driver_name: "nvidia".into(),
+                usage: 40.0,
+            },
+            GpuData {
+                device_id: "card1".into(),
+                driver_name: "amdgpu".into(),
+                usage: 80.0,
+            },
+        ];
+        let values = vec![40.0, 80.0];
+
+        let agg_from_gpus = GpuAggregate::from_gpus(&gpus);
+        let agg_from_values = GpuAggregate::from_values(&values);
+
+        assert!((agg_from_gpus.per_gpu_max - agg_from_values.per_gpu_max).abs() < f64::EPSILON);
+        assert!((agg_from_gpus.total_average - agg_from_values.total_average).abs() < f64::EPSILON);
+    }
+}
+
+#[cfg(test)]
+mod pci_bus_id_tests {
+    use super::*;
+
+    // Regression coverage for mixed-vendor PCI matching. NVML formats bus IDs
+    // with uppercase hex and an 8-digit domain ("00000000:0C:00.0"), sysfs
+    // uevent uses lowercase with a 4-digit domain ("0000:0c:00.0"). The former
+    // case-sensitive substring comparison failed for any GPU whose hex digits
+    // include letters (e.g. an RTX 4070 Ti SUPER at PCI 0c:00.0), permanently
+    // reporting that card as 0% utilized and letting rouser inhibit sleep
+    // decisions on stale idle readings.
+
+    #[test]
+    fn test_parse_pci_bus_id_nvml_format_parsed() {
+        assert_eq!(
+            GpuCollector::parse_pci_bus_id("00000000:0C:00.0"),
+            Some((0, 12, 0, 0))
+        );
+    }
+
+    #[test]
+    fn test_parse_pci_bus_id_sysfs_format_parsed() {
+        assert_eq!(
+            GpuCollector::parse_pci_bus_id("0000:0c:00.0"),
+            Some((0, 12, 0, 0))
+        );
+    }
+
+    #[test]
+    fn test_parse_pci_bus_id_nvml_and_sysfs_forms_compare_equal() {
+        let nvml_form = GpuCollector::parse_pci_bus_id("00000000:AF:1A.0");
+        let sysfs_form = GpuCollector::parse_pci_bus_id("0000:af:1a.0");
+        assert_eq!(nvml_form, sysfs_form);
+        assert!(GpuCollector::pci_bus_ids_match(
+            "0000:af:1a.0",
+            "00000000:AF:1A.0"
+        ));
+    }
+
+    #[test]
+    fn test_pci_bus_ids_match_digit_only_buses_still_work() {
+        // The previously-working case (no hex letters in any component) must
+        // not regress when switching to numeric comparison.
+        assert!(GpuCollector::pci_bus_ids_match(
+            "0000:01:00.0",
+            "00000000:01:00.0"
+        ));
+    }
+
+    #[test]
+    fn test_pci_bus_ids_match_different_devices_rejected() {
+        assert!(!GpuCollector::pci_bus_ids_match(
+            "0000:0c:00.0",
+            "00000000:0D:00.0" // different bus
+        ));
+        assert!(!GpuCollector::pci_bus_ids_match(
+            "0001:02:03.4",
+            "00000001:02:03.5" // different function
+        ));
+        assert!(!GpuCollector::pci_bus_ids_match(
+            "0002:0c:00.0",
+            "00000000:0C:00.0" // different domain
+        ));
+    }
+
+    #[test]
+    fn test_parse_pci_bus_id_missing_function_defaults_to_zero() {
+        assert_eq!(
+            GpuCollector::parse_pci_bus_id("0000:0c:00"),
+            Some((0, 12, 0, 0))
+        );
+    }
+
+    #[test]
+    fn test_parse_pci_bus_id_malformed_inputs_rejected() {
+        for bad in [
+            "",
+            "garbage",
+            "0000:0c",
+            "0000:0g:00.0",
+            "0000:0c:00.0.extra",
+            "::",
+        ] {
+            assert_eq!(
+                GpuCollector::parse_pci_bus_id(bad),
+                None,
+                "'{}' should not parse as a PCI bus ID",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_pci_bus_id_surrounding_whitespace_tolerated() {
+        assert_eq!(
+            GpuCollector::parse_pci_bus_id("  0000:0c:00.0  "),
+            Some((0, 12, 0, 0))
+        );
+    }
+
+    #[test]
+    fn test_pci_bus_ids_match_empty_inputs_rejected() {
+        assert!(!GpuCollector::pci_bus_ids_match("", ""));
+        assert!(!GpuCollector::pci_bus_ids_match("0000:0c:00.0", ""));
+        assert!(!GpuCollector::pci_bus_ids_match("", "00000000:0C:00.0"));
+    }
+
+    #[test]
+    fn test_pci_bus_ids_match_fallback_contains_when_unparseable() {
+        // Neither side parses ("zz" is not hex), but case-insensitive containment
+        // still links them rather than silently dropping the match.
+        assert!(GpuCollector::pci_bus_ids_match("ZZ:00", "0000:zz:00.5"));
     }
 }

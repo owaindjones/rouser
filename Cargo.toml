@@ -13,8 +13,7 @@ categories = ["os::unix-apis", "os::pda-apis"]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 
-# D-Bus bindings
-zbus = "5"
+# D-Bus bindings (low-level dbus crate — see src/inhibit.rs)
 dbus = "0.9.7"
 
 # TOML configuration parsing (pure Rust, secure)
@@ -41,9 +40,15 @@ libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 humantime-serde = "1.0"
 
+# Binary serialization for history log (lightweight, serde-compatible via bincode v2)
+bincode = { version = "2", features = ["serde"] }
+
 # CLI parsing
 clap = { version = "4", features = ["derive"] }
 humantime = "2.1"
+
+# Streaming machine learning (unsupervised NG-RC reservoir computing for cooldown prediction)
+irithyll = { version = "9.9", features = ["serde-bincode"] }
 
 
 [dev-dependencies]

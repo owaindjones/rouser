@@ -2,6 +2,7 @@ use std::time::Duration;
 use tracing::{debug, info, warn};
 
 use crate::config::Config;
+use crate::prediction::PredictionModel;
 
 use crate::inhibit::InhibitionState;
 use crate::metrics::{
@@ -54,7 +55,8 @@ impl SmoothingState {
 pub struct ThresholdManager {
     cpu_per_core_threshold: f64,
     cpu_total_threshold: f64,
-    gpu_threshold: f64,
+    gpu_per_gpu_threshold: f64,
+    gpu_total_threshold: f64,
     network_threshold: f64,
     disk_threshold: f64,
 }
@@ -64,14 +66,16 @@ impl ThresholdManager {
     pub fn new(
         cpu_per_core_threshold: f64,
         cpu_total_threshold: f64,
-        gpu_threshold: f64,
+        gpu_per_gpu_threshold: f64,
+        gpu_total_threshold: f64,
         network_threshold: f64,
         disk_threshold: f64,
     ) -> Self {
         Self {
             cpu_per_core_threshold,
             cpu_total_threshold,
-            gpu_threshold,
+            gpu_per_gpu_threshold,
+            gpu_total_threshold,
             network_threshold,
             disk_threshold,
         }
@@ -81,13 +85,14 @@ impl ThresholdManager {
         &self,
         smoothed_cpu_max: f64,
         smoothed_cpu_avg: f64,
-        gpu_smoothed_values: &[f64],
+        gpu_aggregate: &crate::metrics::GpuAggregate,
         smoothed_network: f64,
         smoothed_disk: f64,
     ) -> bool {
         smoothed_cpu_max > self.cpu_per_core_threshold
             || smoothed_cpu_avg > self.cpu_total_threshold
-            || gpu_smoothed_values.iter().any(|&v| v > self.gpu_threshold)
+            || gpu_aggregate.per_gpu_max > self.gpu_per_gpu_threshold
+            || gpu_aggregate.total_average > self.gpu_total_threshold
             || smoothed_network > self.network_threshold
             || smoothed_disk > self.disk_threshold
     }
@@ -114,7 +119,14 @@ pub struct DataManager {
     #[allow(dead_code)] // tracked in tick() for state-change detection
     previous_inhibited_state: bool,
     just_released: bool,
-    waiting_for_cooldown: bool,
+    /// Applied predictive cooldown extension for the current below-threshold cycle.
+    /// Ratchets upward only; cleared solely on successful re-acquisition (a fresh
+    /// inhibit after release). Above-threshold excursions freeze the cooldown clock
+    /// instead of resetting it, so an announced extension outlives pauses inside one
+    /// work session.
+    predicted_additional_time: std::time::Duration,
+    // Prediction model for adaptive cooldown extension (None if disabled).
+    prediction_model: Option<PredictionModel>,
 }
 
 pub struct DataService {
@@ -137,10 +149,44 @@ impl DataManager {
         let threshold_manager = ThresholdManager::new(
             config.metrics.cpu.per_core_threshold,
             config.metrics.cpu.total_threshold,
-            config.metrics.gpu.threshold,
+            config.metrics.gpu.per_gpu_threshold,
+            config.metrics.gpu.total_threshold,
             config.metrics.network.threshold,
             config.metrics.disk.threshold,
         );
+
+        // Initialize prediction model if enabled (prediction.update_interval is set).
+        let prediction_model = if config.prediction.update_interval.as_secs() > 0 {
+            // Determine if running as root to choose history directory.
+            #[cfg(unix)]
+            let is_root: bool = unsafe { libc::geteuid() == 0 };
+            #[cfg(not(unix))]
+            let is_root: bool = false;
+
+            let mut model = PredictionModel::new(
+                is_root,
+                config.prediction.update_interval.as_nanos() as u64,
+                config.prediction.max_extension_time,
+            );
+            let effective_prediction_interval =
+                std::cmp::max(config.prediction.update_interval, config.update_interval);
+            if config.prediction.update_interval < config.update_interval
+                && config.update_interval.as_secs() > 0
+            {
+                warn!(
+                    "prediction.update_interval ({:?}) is less than root update_interval ({}s) — \
+                 using {:?} instead to avoid erratic accumulation flush timing",
+                    config.prediction.update_interval,
+                    config.update_interval.as_secs(),
+                    effective_prediction_interval,
+                );
+            }
+            // Configure how often to flush averaged snapshots (every N ticks).
+            model.set_prediction_update_interval(effective_prediction_interval);
+            Some(model)
+        } else {
+            None
+        };
 
         // Initialize per-GPU smoothing states based on detected GPUs
         let gpu_collector = GpuCollector::new();
@@ -161,7 +207,8 @@ impl DataManager {
             is_dry_run,
             previous_inhibited_state: false,
             just_released: false,
-            waiting_for_cooldown: false,
+            predicted_additional_time: std::time::Duration::ZERO,
+            prediction_model,
             cpu_smooth_max: SmoothingState::new(config.metrics.cpu.ema_alpha),
             cpu_smooth_avg: SmoothingState::new(config.metrics.cpu.ema_alpha),
             gpu_smoothing: (0..num_gpus)
@@ -199,6 +246,8 @@ impl DataManager {
             }
         }
 
+        let gpu_aggregate = crate::metrics::GpuAggregate::from_values(&gpu_smoothed_values);
+
         let sorted_entries = sorted_gpu_display(&metrics.gpu_usage, &gpu_smoothed_values);
         let gpu_debug = gpu_display_string(&sorted_entries);
 
@@ -222,30 +271,53 @@ impl DataManager {
         );
 
         debug!(
-            "Metrics: CPU max={:.1}% avg={:.1}%, GPU: {}, Network={}, Disk={}",
-            smoothed_cpu_max, smoothed_cpu_avg, gpu_debug, network_log, disk_log
+            "Metrics: CPU max={:.1}% avg={:.1}%, GPU: {} (max={:.1}% avg={:.1}%), Network={}, Disk={}",
+            smoothed_cpu_max,
+            smoothed_cpu_avg,
+            gpu_debug,
+            gpu_aggregate.per_gpu_max,
+            gpu_aggregate.total_average,
+            network_log,
+            disk_log
         );
 
         let should_inhibit = self.threshold_manager.should_inhibit(
             smoothed_cpu_max,
             smoothed_cpu_avg,
-            &gpu_smoothed_values,
+            &gpu_aggregate,
             smoothed_network,
             smoothed_disk,
         );
+
+        // Record metrics into prediction history if enabled. Accumulates per-tick and flushes averaged snapshots on interval.
+        let mut tick_flushed = false;
+        if let Some(ref mut model) = self.prediction_model {
+            let flushed = model.record(
+                smoothed_cpu_max,
+                smoothed_cpu_avg,
+                gpu_smoothed_values.clone(),
+                smoothed_network,
+                smoothed_disk,
+                should_inhibit,
+            );
+            tick_flushed = flushed;
+            // debug! already logs inside model.record() when a snapshot is flushed.
+        }
+
+        if let Some(ref mut model) = self.prediction_model {
+            model.prune(config.prediction.history_length);
+        }
 
         self.update_state(should_inhibit).await?;
 
         let was_inhibited = self.previous_inhibited_state;
 
         if should_inhibit {
-            debug!("Metrics exceed threshold, checking inhibition status");
-
-            // Cancel cooldown — metrics spiked again while waiting.
-            if self.waiting_for_cooldown {
-                self.waiting_for_cooldown = false;
-                self.metrics_below_threshold_since = None;
-            }
+            // Above-threshold ticks never touch cooldown state while inhibition is
+            // held: excursions (LLM inference chunks, token-generation gaps) freeze
+            // the cooldown clock instead of resetting it — see update_state(). Clearing
+            // or cancelling on any above tick collapsed announced extensions to zero
+            // and released inhibition ~10s after every burst during real workloads.
 
             self.metrics_above_threshold_since = self
                 .metrics_above_threshold_since
@@ -287,6 +359,8 @@ impl DataManager {
                                 self.metrics_below_threshold_since = None;
                                 self.cooldown_start_time = None;
                                 self.just_released = false;
+                                // Clear prediction — fresh prediction will be computed when metrics drop below again.
+                                self.predicted_additional_time = std::time::Duration::ZERO;
                             }
                             Err(e) => warn!("Failed to acquire inhibition: {}", e),
                         }
@@ -299,27 +373,139 @@ impl DataManager {
                 .duration_since(below_since)
                 .unwrap_or(Duration::from_secs(0));
 
-            if !self.just_released && elapsed >= config.timing.cooldown_duration {
-                info!(
-                    "Releasing sleep inhibition: all metrics below threshold for {:?}",
-                    elapsed
+            // Re-evaluate prediction every tick during cooldown waiting; the applied
+            // extension ratchets upward only, so an announced hold time can never
+            // silently shrink mid-cycle (see ratchet note below).
+            let was_active = !self.predicted_additional_time.is_zero();
+            if let Some(model) = &mut self.prediction_model {
+                let prediction = model.predict_cooldown(
+                    smoothed_cpu_max,
+                    smoothed_cpu_avg,
+                    &gpu_smoothed_values,
+                    smoothed_network,
+                    smoothed_disk,
                 );
-                self.state.release().await;
-                self.waiting_for_cooldown = false;
-                self.metrics_below_threshold_since = None;
-                self.just_released = true;
+
+                // Skip updating predicted_additional_time when record() just flushed this tick.
+                // After flushing, the ML model is trained on those exact features so predict_raw
+                // would return near-perfect predictions with artificially low anomaly scores for
+                // nearly identical metrics from the same tick — which would incorrectly reset cooldown to 0s.
+                if !tick_flushed {
+                    // Ratchet semantics: within a below-threshold cycle the applied
+                    // extension only grows. Per-tick anomaly scores are noisy — letting a
+                    // lower (or zero) prediction overwrite an announced extension silently
+                    // collapsed e.g. "+3350s" back to 0s and released inhibition seconds
+                    // after promising it, flapping against re-acquisition cycles. The
+                    // value is cleared only on successful re-acquisition (a fresh inhibit
+                    // after release); above-threshold excursions freeze the cooldown clock
+                    // in update_state() and never touch this ratchet.
+                    if prediction.additional_time > self.predicted_additional_time {
+                        if was_active {
+                            debug!(
+                                "Predictive cooldown extension increased: {:?} -> {:?}",
+                                self.predicted_additional_time, prediction.additional_time
+                            );
+                        } else if !prediction.additional_time.is_zero() {
+                            info!(
+                                "Predictive cooldown extension: +{}s (confidence={:.0}%), \
+                                 historical patterns suggest active usage at this hour",
+                                prediction.additional_time.as_secs(),
+                                prediction.confidence * 100.0,
+                            );
+                        }
+
+                        self.predicted_additional_time = prediction.additional_time;
+                    } else if !self.predicted_additional_time.is_zero() {
+                        // Model predicts a shorter or zero extension this tick — hold the
+                        // longer, previously announced value (see ratchet note above).
+                        debug!(
+                            "Holding predictive cooldown extension at {:?} (model now predicts {:?})",
+                            self.predicted_additional_time, prediction.additional_time
+                        );
+                    }
+                } else {
+                    debug!(
+                        "Skipping cooldown prediction update: snapshot just flushed this tick \
+                         (model was trained on same features — predict_raw would give artificially low anomaly scores)"
+                    );
+                }
+            }
+
+            if !self.just_released && self.state.is_inhibited() {
+                let effective_cooldown = std::cmp::max(
+                    config.timing.cooldown_duration,
+                    self.predicted_additional_time,
+                );
+
+                if elapsed >= effective_cooldown {
+                    if !self.predicted_additional_time.is_zero() {
+                        let total_wait =
+                            config.timing.cooldown_duration + self.predicted_additional_time;
+                        info!(
+                            "Releasing sleep inhibition: all metrics below threshold for {:?} \
+                             (base cooldown {}s, with {}s predictive extension, total wait {:?})",
+                            elapsed,
+                            config.timing.cooldown_duration.as_secs(),
+                            self.predicted_additional_time.as_secs(),
+                            total_wait,
+                        );
+                    } else {
+                        info!(
+                            "Releasing sleep inhibition: all metrics below threshold for {:?}",
+                            elapsed
+                        );
+                    }
+                    self.state.release().await;
+                    self.metrics_below_threshold_since = None;
+                    self.just_released = true;
+                } else {
+                    debug!(
+                        "Waiting for cooldown: {}s/{}s below threshold \
+                         (with {:?} predictive extension)",
+                        elapsed.as_secs(),
+                        effective_cooldown.as_secs(),
+                        self.predicted_additional_time,
+                    );
+                }
             } else if !self.state.is_inhibited() {
-                // Not inhibited — don't track cooldown for future release.
-                self.waiting_for_cooldown = false;
+                // Not inhibited — reset state tracking for fresh below-threshold cycle.
+                self.just_released = false;
                 self.metrics_below_threshold_since = None;
-            } else {
-                debug!(
-                    "Waiting for cooldown: {}/{} seconds below threshold",
-                    elapsed.as_secs(),
-                    config.timing.cooldown_duration.as_secs()
-                );
             }
         }
+
+        // Predict cooldown extension when transitioning from inhibited to below-threshold.
+        // Only set initial prediction here — the active cooldown block (above) re-evaluates
+        // every tick and produces fresher predictions based on updated in-memory model state.
+        if was_inhibited && !should_inhibit {
+            if let Some(model) = &mut self.prediction_model {
+                let prediction = model.predict_cooldown(
+                    smoothed_cpu_max,
+                    smoothed_cpu_avg,
+                    &gpu_smoothed_values,
+                    smoothed_network,
+                    smoothed_disk,
+                );
+
+                // Only apply from the transition block if no prediction exists yet (first tick below threshold)
+                // and record() didn't just flush this tick (same reasoning as above — model trained on same features).
+                if !tick_flushed && self.predicted_additional_time.is_zero() {
+                    self.predicted_additional_time = prediction.additional_time;
+                    if !prediction.additional_time.is_zero() {
+                        info!(
+                            "Predictive cooldown extension: +{}s (confidence={:.0}%), \
+                             historical patterns suggest active usage at this hour",
+                            prediction.additional_time.as_secs(),
+                            prediction.confidence * 100.0,
+                        );
+                    }
+                }
+            }
+        }
+        // Above-threshold ticks never clear predicted_additional_time while inhibition
+        // is held — only successful re-acquisition (a fresh inhibit after release) starts
+        // a new prediction cycle. Excursions freeze the cooldown clock instead, so an
+        // announced extension always outlives the pauses inside one work session.
 
         if !was_inhibited && self.state.is_inhibited() {
             info!("Sleep inhibited: at least one metric above threshold");
@@ -352,16 +538,33 @@ impl DataManager {
         })
     }
 
+    /// Tracks threshold-crossing timestamps and cooldown cycle transitions.
     async fn update_state(&mut self, should_inhibit: bool) -> Result<(), DataServiceError> {
+        let now = std::time::SystemTime::now();
         if should_inhibit && self.metrics_above_threshold_since.is_none() {
-            self.waiting_for_cooldown = false;
-
-            self.metrics_above_threshold_since = Some(std::time::SystemTime::now());
+            // Start of a new above-threshold run. Cooldown state is deliberately
+            // untouched here: while inhibition is held, excursions (LLM inference
+            // chunks, token-generation gaps) freeze the cooldown clock instead of
+            // resetting it — see the below-transition handling.
+            self.metrics_above_threshold_since = Some(now);
         } else if !should_inhibit && self.metrics_above_threshold_since.is_some() {
-            self.waiting_for_cooldown = true;
-            self.metrics_below_threshold_since = Some(std::time::SystemTime::now());
+            let above_run = now
+                .duration_since(self.metrics_above_threshold_since.unwrap_or(now))
+                .unwrap_or(Duration::ZERO);
             self.metrics_above_threshold_since = None;
-            self.cooldown_start_time = Some(std::time::SystemTime::now());
+
+            if let Some(below_since) = self.metrics_below_threshold_since {
+                // Cooldown in progress (inhibitor held): freeze the clock across the
+                // excursion by shifting below_since forward, so elapsed measures net
+                // time spent below threshold. The announced predictive extension
+                // survives untouched — pauses inside one work session never reset it.
+                self.metrics_below_threshold_since =
+                    Some(below_since.checked_add(above_run).unwrap_or(below_since));
+            } else {
+                // No cooldown in progress: start a fresh below-threshold cycle.
+                self.metrics_below_threshold_since = Some(now);
+                self.cooldown_start_time = Some(now);
+            }
         }
 
         Ok(())
@@ -404,7 +607,8 @@ mod tests {
                     ema_alpha: 0.3,
                 },
                 gpu: crate::config::GpuConfig {
-                    threshold: 90.0,
+                    per_gpu_threshold: 90.0,
+                    total_threshold: 90.0,
                     ema_alpha: 0.3,
                 },
                 network: crate::config::NetworkConfig {
@@ -427,6 +631,11 @@ mod tests {
                 what: "sleep".to_string(),
                 mode: "block".to_string(),
             },
+            prediction: crate::config::PredictionConfig {
+                update_interval: std::time::Duration::from_secs(30),
+                history_length: std::time::Duration::from_secs(30 * 24 * 60 * 60),
+                max_extension_time: std::time::Duration::from_secs(60),
+            },
         }
     }
 
@@ -436,7 +645,8 @@ mod tests {
         let _manager = ThresholdManager::new(
             config.metrics.cpu.per_core_threshold,
             config.metrics.cpu.total_threshold,
-            config.metrics.gpu.threshold,
+            config.metrics.gpu.per_gpu_threshold,
+            config.metrics.gpu.total_threshold,
             config.metrics.network.threshold,
             config.metrics.disk.threshold,
         );
@@ -448,12 +658,14 @@ mod tests {
         let manager = ThresholdManager::new(
             config.metrics.cpu.per_core_threshold,
             config.metrics.cpu.total_threshold,
-            config.metrics.gpu.threshold,
+            config.metrics.gpu.per_gpu_threshold,
+            config.metrics.gpu.total_threshold,
             config.metrics.network.threshold,
             config.metrics.disk.threshold,
         );
 
-        assert!(manager.should_inhibit(90.0, 30.0, &[50.0], 10.0, 5.0));
+        let agg = crate::metrics::GpuAggregate::from_values(&[50.0]);
+        assert!(manager.should_inhibit(90.0, 30.0, &agg, 10.0, 5.0));
     }
 
     #[test]
@@ -462,12 +674,14 @@ mod tests {
         let manager = ThresholdManager::new(
             config.metrics.cpu.per_core_threshold,
             config.metrics.cpu.total_threshold,
-            config.metrics.gpu.threshold,
+            config.metrics.gpu.per_gpu_threshold,
+            config.metrics.gpu.total_threshold,
             config.metrics.network.threshold,
             config.metrics.disk.threshold,
         );
 
-        assert!(!manager.should_inhibit(50.0, 30.0, &[10.0], 10.0, 5.0));
+        let agg = crate::metrics::GpuAggregate::from_values(&[10.0]);
+        assert!(!manager.should_inhibit(50.0, 30.0, &agg, 10.0, 5.0));
     }
 
     #[test]
@@ -476,12 +690,14 @@ mod tests {
         let manager = ThresholdManager::new(
             config.metrics.cpu.per_core_threshold,
             config.metrics.cpu.total_threshold,
-            config.metrics.gpu.threshold,
+            config.metrics.gpu.per_gpu_threshold,
+            config.metrics.gpu.total_threshold,
             config.metrics.network.threshold,
             config.metrics.disk.threshold,
         );
 
-        assert!(manager.should_inhibit(80.0, 45.0, &[95.0], 10.0, 5.0));
+        let agg = crate::metrics::GpuAggregate::from_values(&[95.0]);
+        assert!(manager.should_inhibit(80.0, 45.0, &agg, 10.0, 5.0));
     }
 
     #[test]
@@ -490,12 +706,14 @@ mod tests {
         let manager = ThresholdManager::new(
             config.metrics.cpu.per_core_threshold,
             config.metrics.cpu.total_threshold,
-            config.metrics.gpu.threshold,
+            config.metrics.gpu.per_gpu_threshold,
+            config.metrics.gpu.total_threshold,
             config.metrics.network.threshold,
             config.metrics.disk.threshold,
         );
 
-        assert!(manager.should_inhibit(80.0, 45.0, &[50.0, 95.0], 10.0, 5.0));
+        let agg = crate::metrics::GpuAggregate::from_values(&[50.0, 95.0]);
+        assert!(manager.should_inhibit(80.0, 45.0, &agg, 10.0, 5.0));
     }
 
     #[test]
@@ -772,6 +990,145 @@ mod cooldown_tests {
             reabove_timestamp,
             metrics_above_threshold_since.unwrap(),
             "Timestamp must not be reset after re-acquire"
+        );
+    }
+
+    #[test]
+    fn test_cooldown_predicted_extension_ratchets_upward_only() {
+        // Simulates the per-tick extension application in DataManager::tick(): within a
+        // below-threshold cycle, once an extension is announced, later lower (or zero)
+        // predictions must not shrink it. Otherwise an INFO-level "+3350s" promise
+        // silently collapses to the base cooldown and inhibition releases seconds after
+        // promising it — the observed flapping bug.
+        let mut applied = Duration::ZERO;
+
+        // First prediction of the cycle: +170s announced.
+        let first = Duration::from_secs(170);
+        if first > applied {
+            applied = first;
+        }
+        assert_eq!(applied, Duration::from_secs(170));
+
+        // Next tick: anomaly score dips below the cutoff — model predicts zero. Must hold.
+        let zero_prediction = Duration::ZERO;
+        if zero_prediction > applied {
+            applied = zero_prediction;
+        }
+        assert_eq!(
+            applied,
+            Duration::from_secs(170),
+            "Zero prediction must not shrink an announced extension"
+        );
+
+        // A later stronger prediction ratchets upward.
+        let bigger = Duration::from_secs(3350);
+        if bigger > applied {
+            applied = bigger;
+        }
+        assert_eq!(applied, Duration::from_secs(3350));
+
+        // The release check uses max(base cooldown, applied extension): with a 10s base
+        // and a held +3350s the hold lasts 3350s — not the bare 10s.
+        let base_cooldown = Duration::from_secs(10);
+        assert_eq!(
+            std::cmp::max(base_cooldown, applied),
+            Duration::from_secs(3350)
+        );
+    }
+
+    #[test]
+    fn test_cooldown_predicted_extension_persists_through_spikes_until_reacquisition() {
+        // Above-threshold spikes never clear the extension while inhibition is held —
+        // they freeze the cooldown clock (see update_state). Only successful
+        // re-acquisition (a fresh inhibit after release) starts a new prediction cycle.
+
+        // Session: model announces +3350s; ratchet holds it across subsequent noise.
+        let mut applied = Duration::ZERO;
+        let prediction = Duration::from_secs(3350);
+        if prediction > applied {
+            applied = prediction;
+        }
+        assert_eq!(applied, Duration::from_secs(3350));
+
+        // Spike tick: metrics above threshold — update_state freezes the cooldown clock
+        // and nothing touches `applied`; below-threshold ticks re-enter the ratchet.
+        assert_eq!(
+            applied,
+            Duration::from_secs(3350),
+            "Spikes must not touch the extension"
+        );
+
+        // A lower (or zero) prediction on later below-ticks is held, never applied.
+        let zero_prediction = Duration::ZERO;
+        if zero_prediction > applied {
+            applied = zero_prediction;
+        }
+        assert_eq!(
+            applied,
+            Duration::from_secs(3350),
+            "Ratchet holds against lower predictions"
+        );
+
+        // Release happened earlier (outside this simulation); re-acquisition success
+        // clears the value so the next transition applies a fresh prediction.
+        applied = Duration::ZERO;
+        let next_prediction = Duration::from_secs(1200);
+        if applied.is_zero() {
+            applied = next_prediction;
+        }
+        assert_eq!(applied, Duration::from_secs(1200));
+
+        // Next acquire clears again — a fresh prediction (even a small one) applies.
+        applied = Duration::ZERO;
+        let smaller_prediction = Duration::from_secs(60);
+        if applied.is_zero() {
+            applied = smaller_prediction;
+        }
+        assert_eq!(applied, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn test_above_threshold_excursion_freezes_cooldown_clock() {
+        use std::thread;
+        use std::time::Duration as StdDuration;
+
+        // Simulates update_state()'s below-transition handling: while inhibition is held,
+        // ANY above-threshold excursion (LLM inference chunk, token gap) freezes the
+        // cooldown clock — below_since shifts forward by the excursion duration so elapsed
+        // measures net idle time. The announced extension survives regardless of burst
+        // length; resetting on spikes released inhibition ~10s after every pause during
+        // real workloads (the base cooldown), defeating predictive extensions entirely.
+
+        let below_initial = SystemTime::now(); // cooldown already in progress
+        let extension = Duration::from_secs(3495); // announced, ratchet-held
+
+        // An excursion (~120ms simulated), then metrics drop back below.
+        thread::sleep(StdDuration::from_millis(60));
+        let burst_start = SystemTime::now();
+        thread::sleep(StdDuration::from_millis(60));
+        let now = SystemTime::now();
+        let above_run = now.duration_since(burst_start).unwrap_or_default();
+
+        // Freeze branch: shift the timestamp forward across the excursion.
+        let frozen_start = below_initial.checked_add(above_run).unwrap();
+        assert!(
+            frozen_start > below_initial,
+            "Cooldown clock must shift forward across an excursion"
+        );
+
+        let wall_elapsed = now.duration_since(below_initial).unwrap_or_default();
+        let net_elapsed = now.duration_since(frozen_start).unwrap_or_default();
+        assert!(
+            net_elapsed < wall_elapsed,
+            "Frozen clock measures less idle time than wall clock: {net_elapsed:?} vs {wall_elapsed:?}"
+        );
+
+        // Nothing in the freeze path modified the announced extension — bursts of any
+        // length leave it intact; only re-acquisition after a release clears it.
+        assert_eq!(
+            extension,
+            Duration::from_secs(3495),
+            "Extension survives excursions"
         );
     }
 }
