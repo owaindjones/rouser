@@ -26,9 +26,10 @@ variables:
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
 
 # Shared base for Rust jobs: system libraries needed to link rouser (dbus-sys
-# links libdbus-1 at build time), plus aarch64 cross-compilation setup. The
-# GitHub workflows used docker-in-docker (`cross`); shared GitLab runners have
-# no privileged docker, so aarch64 builds use the native multiarch toolchain:
+# links libdbus-1 at build time), the rustfmt/clippy components (not bundled in
+# the rust image by default), plus aarch64 cross-compilation setup. The GitHub
+# workflows used docker-in-docker (`cross`); shared GitLab runners have no
+# privileged docker, so aarch64 builds use the native multiarch toolchain:
 # gcc-aarch64-linux-gnu + arm64 dev libraries + an explicit linker/PKG_CONFIG_PATH.
 .rust-job:
   image: rust:latest
@@ -38,8 +39,10 @@ variables:
         - Cargo.toml
     paths:
       - .cargo/
-  before_script: |
+  before_script: &rust_before_script |
     apt-get update -qq && apt-get install -y -qq --no-install-recommends libsystemd-dev libdbus-1-dev pkg-config
+    rustup component add rustfmt clippy
+    export PATH="$CARGO_HOME/bin:$PATH"
     if [ "${ARCH:-}" = "aarch64" ]; then
       rustup target add aarch64-unknown-linux-gnu
       dpkg --add-architecture arm64
@@ -52,9 +55,7 @@ variables:
 lint-test:
   extends: .rust-job
   stage: lint
-  before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends libsystemd-dev libdbus-1-dev pkg-config
-    - export PATH="$CARGO_HOME/bin:$PATH"
+  before_script: *rust_before_script
   script:
     - cargo fmt --check
     - cargo clippy --all-targets -- -D warnings
