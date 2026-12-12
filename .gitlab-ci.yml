@@ -217,13 +217,22 @@ release-notes:
   script: |
     set -euo pipefail
     # Install git-cliff: prebuilt binary when available, compiled fallback otherwise.
+    # $CARGO_HOME/bin is not on PATH by default — export it so the cargo-installed
+    # fallback is found below (its absence broke the first GitLab release run).
+    export PATH="$CARGO_HOME/bin:$PATH"
     if ! command -v git-cliff >/dev/null 2>&1; then
-      mkdir -p /tmp/gc && \
-        curl -sSfL "https://github.com/git-cliff/cli/releases/latest/download/git-cliff-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/gc.tgz && \
-        tar xzf /tmp/gc.tgz -C /tmp/gc && \
-        install "$(find /tmp/gc -type f -name git-cliff | head -1)" /usr/local/bin/ || \
-        cargo install git-cliff --locked
+      # The project lives at orhun/git-cliff and asset names embed the version,
+      # so resolve the latest tag first. Any failure here (e.g. GitHub API rate
+      # limits from shared-runner IPs) degrades gracefully to the cargo fallback.
+      GC_TAG=$(curl -sSfL "https://api.github.com/repos/orhun/git-cliff/releases/latest" | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+      if [ -n "$GC_TAG" ]; then
+        mkdir -p /tmp/gc && \
+          curl -sSfL "https://github.com/orhun/git-cliff/releases/download/${GC_TAG}/git-cliff-${GC_TAG#v}-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/gc.tgz && \
+          tar xzf /tmp/gc.tgz -C /tmp/gc && \
+          install "$(find /tmp/gc -type f -name git-cliff | head -1)" /usr/local/bin/ || true
+      fi
     fi
+    command -v git-cliff >/dev/null 2>&1 || cargo install git-cliff --locked
     # Commit range between the previous tag and HEAD, so notes never accumulate
     # across releases (same logic as the GitHub workflow).
     PREV_TAG=$(git describe --tags --abbrev=0 "$(git rev-list --tags --skip=1 --max-count=1)" 2>/dev/null || echo "")
