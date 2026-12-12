@@ -78,7 +78,16 @@ Installs [git-cliff](https://gitcliff.com/) (prebuilt binary with a `cargo insta
 
 ### 8. `create-release` — Release Creation (tags only)
 
-Depends on every packaging and notes job. Uses the [glab CLI](https://docs.gitlab.com/cli/) image to create the GitLab release for `$CI_COMMIT_TAG` with the git-cliff notes as description, then uploads all built assets (tarballs, DEBs, RPMs, PKGBUILD archive) via `glab release upload`. Authentication uses the CI job token automatically.
+Depends on every packaging and notes job. Uses the [glab CLI](https://docs.gitlab.com/cli/) image to create the GitLab release for `$CI_COMMIT_TAG` with the git-cliff notes as description, then uploads all built assets (tarballs, DEBs, RPMs, PKGBUILD archive) via `glab release upload`.
+
+Authentication uses a **project access token** stored as the masked `RELEASE_TOKEN` CI/CD variable — not `CI_JOB_TOKEN`, which GitLab rejects with 403 on `POST /releases` under its fine-grained job-token defaults (and whose allowlist excludes the upload endpoints `glab release upload` needs).
+
+**One-time maintainer setup:**
+
+1. *Settings → Access tokens* → create a project access token, role **Developer**, scope **api**.
+2. *Settings → CI/CD → Variables* → add key `RELEASE_TOKEN`, type *Variable*, flag **Masked**.
+
+The job fails fast with a pointer to this section if the variable is missing.
 
 ### 9. `pages` — Documentation Site (`main` and tags)
 
@@ -162,4 +171,4 @@ curl -s "https://gitlab.com/api/v4/projects/owaindjones%2Frouser/pipelines/<PIPE
 - **Lint/test failure**: The MR or branch pipeline fails and merges/releases are blocked. Fix formatting (`cargo fmt`), resolve clippy warnings, and make tests pass; the next push re-runs the pipeline.
 - **aarch64 cross-compilation failure**: Check that the multiarch setup in `.rust-job.before_script` matches the installed toolchain packages (`gcc-aarch64-linux-gnu`, `libdbus-1-dev:arm64`) and that `PKG_CONFIG_PATH` points at `/usr/lib/aarch64-linux-gnu/pkgconfig`.
 - **RPM artifact glob empty**: `rpmbuild` may nest outputs under architecture subdirectories; inspect the job log for the actual `.rpm` location and adjust the `package-rpm` artifacts `paths` if needed.
-- **Release creation failure (auth)**: `create-release` relies on the CI job token having release API permissions. If GitLab rejects it, create a project access token with `api` scope, store it as a masked CI/CD variable (e.g. `GLAB_TOKEN`), and authenticate glab with it in that job.
+- **Release creation failure (auth)**: `create-release` authenticates with the `RELEASE_TOKEN` project access token (see section 8 for setup). A 403 on `POST /releases` means the token is missing, expired, or lacks the `api` scope; recreate it per the setup steps. Note that `CI_JOB_TOKEN` cannot be used here — GitLab's fine-grained job-token defaults reject release creation and asset-upload endpoints.

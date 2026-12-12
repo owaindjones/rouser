@@ -247,8 +247,11 @@ release-notes:
       - RELEASE_NOTES.md
     expire_in: 1 month
 
-# Creates the GitLab release and attaches every built asset. glab authenticates
-# in CI via the job token automatically.
+# Creates the GitLab release and attaches every built asset. Authentication uses
+# a project access token (RELEASE_TOKEN, masked CI/CD variable): CI_JOB_TOKEN is
+# rejected with 403 on POST /releases under GitLab's fine-grained job-token
+# defaults, and glab release upload targets endpoints outside the job-token
+# allowlist entirely. Setup steps: docs/ci-workflow.md (create-release section).
 create-release:
   stage: release
   image: registry.gitlab.com/gitlab-org/cli:latest
@@ -262,6 +265,9 @@ create-release:
     - if: $CI_COMMIT_TAG =~ /^v/
   script: |
     set -eu
+    # Fail fast with a pointer to the setup docs if the token variable is missing.
+    : "${RELEASE_TOKEN:?RELEASE_TOKEN CI variable not set — see docs/ci-workflow.md}"
+    glab auth login --hostname "$CI_SERVER_HOST" --token "$RELEASE_TOKEN" >/dev/null
     VERSION="${CI_COMMIT_TAG#v}"
     mkdir -p assets
     cp rouser-v*.tar.gz assets/ || true
